@@ -1,17 +1,17 @@
 {
-  "db_file": "data/scisci_process.duckdb",
+  "db_file": "./data/scisci_process.duckdb.old-pre-20261118",
   "duckdb_extensions": {
     "splink_udfs": {
       "repo": "https://github.com/RobinL/splink_udfs",
       "bin": {
-        "linux_arm64": "/Volumes/home/aicode/.duckdb/extensions/v1.5.1/linux_arm64/splink_udfs.duckdb_extension",
-        "osx_arm64": "/Volumes/home/aicode/.duckdb/extensions/v1.5.1/osx_arm64/splink_udfs.duckdb_extension"
+        "linux_arm64": "./.duckdb/extensions/v1.5.1/linux_arm64/splink_udfs.duckdb_extension",
+        "osx_arm64": "./.duckdb/extensions/v1.5.1/osx_arm64/splink_udfs.duckdb_extension"
       }
     }
   },
-  "state_file": "data/pipeline_state.json",
-  "output_dir": "data/output/ai_augment",
-  "output_format": "docx",
+  "state_file": "./data/pipeline_state.json",
+  "output_dir": "./data/output",
+  "output_format": "txt",
   "card_subset_mode": 0,
   "match_rule_version": {
     "xlsx_name": 2,
@@ -20,8 +20,8 @@
     "ssn_hit": 2,
     "codex_match": 2
   },
-  "pandoc_reference_docx": "resources/pandoc-custom-reference.docx",
-  "rollout_cas_dir": "/Volumes/home/aicode/2026-01-02_enrich_full_df/tmp/test_merged_mqvjqjkk_onwards/merged-mqvjqjkk-onwards-cas",
+  "pandoc_reference_docx": "./resources/pandoc-custom-reference.docx",
+  "rollout_cas_dir": "./data/ai_augment/cas_merged",
   "timezone": "America/Toronto",
   "sample_seed": 42,
   "sample_draw_sizes": [
@@ -38,27 +38,27 @@
   "total_draws": 310,
   "files_config": {
     "detour_ai_augment_backend_api_replay_log": {
-      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/tmp/test_merged_mqvjqjkk_onwards/merged-mqvjqjkk-onwards-backend-replay.jsonl",
-      "sha256": "5a03bae5397153aada95453ce3dd8498f5937ed639dfc747834a028bedb4f287",
+      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/ai_augment/replay_log_merged.jsonl",
+      "sha256": "a2ce7c1db9c33234c37facb3f3c4d5e520d8ac36524ac56f6a72b514469bea13",
       "desc": "Detour AI Augment Backend API replay log"
     },
     "map_subset_0_to_batch": {
-      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/map_subset0_to_batch.csv",
-      "sha256": "3d18ce34f51b34287f4e86f73eb7e2bc5bebcae93db6af1797f51e9c259e65fe",
+      "path": "./data/map_subset0_to_batch.csv",
+      "sha256": "ef598bf744f1eff36e8ddc1f659a68637fd11880e50382b4098c6cf915ec0bfe",
       "desc": "map subset 0 to release batches"
     },
-    "openalex_paper_title_parquet": {
-      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/output/openalex_paper_titles.parquet",
-      "sha256": "3511bf749a170086f92556fcd2fdf464d8fe1c44191b77c06cab414da5f99fb8",
-      "desc": "OpenAlex paper title parquet"
+    "world_bank_xlsx": {
+      "path": "./resources/OGHIST_2025_07_01.xlsx",
+      "sha256": "567d7646d2ac762b4058fcbc93f7df435ea7a3c441a1e666894e6d3e96128aa6",
+      "desc": "World Bank country list"
     },
     "openalex_paper_title_log": {
-      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/openalex_paper_title_log.jsonl",
+      "path": "./data/openalex_paper_title_log.jsonl",
       "sha256": "a113fb5ea17b6cecc341113e81f0f7834f7c5d44ebaedbffa11ba89c1e61fd4e",
       "desc": "OpenAlex paper title log"
     },
     "openalex_author_search_log": {
-      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/openalex_author_search_log.jsonl",
+      "path": "./data/openalex_author_search_log.jsonl",
       "sha256": "95544debe4bbd0638c913ddd718a68e80b90bab5fa2b9a7c65e7762d6900cbc6",
       "desc": "OpenAlex author search log"
     },
@@ -66,6 +66,11 @@
       "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/output/ktp_author_details_unnest_v2.parquet",
       "sha256": "40be4518298a7f51658131addbfb644f7dea749348342f8011a4d62568bf1636",
       "desc": "SciSciNet author details unnested names"
+    },
+    "openalex_paper_title_parquet": {
+      "path": "/Volumes/home/aicode/2026-01-02_enrich_full_df/data/output/openalex_paper_titles.parquet",
+      "sha256": "3511bf749a170086f92556fcd2fdf464d8fe1c44191b77c06cab414da5f99fb8",
+      "desc": "OpenAlex paper title parquet"
     },
     "hit_papers_0": {
       "path": "/Volumes/home/anonymous/sciscinet/v2/hf/xet/hit_papers_level0.parquet",
@@ -111,11 +116,6 @@
       "path": "/Volumes/home/anonymous/sciscinet/v2/hf/xet/sciscinet_papers.parquet",
       "sha256": "6aa915684d32440978e80269d58ba4a19473a04b326ccc79c7e9bebc0e608bc9",
       "desc": "Papers"
-    },
-    "world_bank_xlsx": {
-      "path": "resources/OGHIST_2025_07_01.xlsx",
-      "sha256": "567d7646d2ac762b4058fcbc93f7df435ea7a3c441a1e666894e6d3e96128aa6",
-      "desc": "World Bank country list"
     },
     "hcr_xlsx_2014": {
       "path": "/Volumes/Users/Anonymous/Workshop/20250416T1600Z_Nancy_Baxter_Andrea_Tricco_collabs/2024-Historical-Highly-Cited-Researchers-lists - final/2014_HCR.xlsx",
