@@ -20,7 +20,7 @@ The population of HCR award rows need to be deduplicated, or rather, reduced to 
 How the main pipeline currently does this is as follows:
 
 *   Registers input files and verifies their hash sums (`step_01`).
-*   Loads Clarivate's Excel files and concatenates the spreadsheets into one dataframe, which leads to the `59,665` total award rows figure (`step_02`), normalizes column name spellings across years (`step_03`), and augments the dataframe with certain derived columns (`step_04`).
+*   Loads Clarivate's Excel files and concatenates the spreadsheets into one dataframe, which leads to the `59,665` total award rows figure (`step_02`), normalizes column name spellings across years (`step_03`), and augments the dataframe with certain derived columns and completes column cleanup (`step_04`).
 *   Shuffles award rows randomly, assigning each random draw a `draw_number` (`step_05`).
 
     In reality, the actual sampling strategy differed from an ideal one because 10 rows were hand-picked for piloting, then by mistake random sampling was implemented with replacement.
@@ -34,15 +34,14 @@ How the main pipeline currently does this is as follows:
 *   **Drops rows** where the tuples of first and last name are exact string duplicates and **excludes** rows where the first or last name is empty (`step_06`).
     The number of excluded rows is only `4` rows across the full `59,665` award population.
     The number of remaining (i.e., deduplicated) rows is `19,786`, so the total row count drops by 67%.
-    <!--- Wishlist: Note that out of a duplicate pair, the row _drawn first_ is kept. --->
+    Note that out of a duplicate pair, the row _drawn first_ is designated lineage.
 *   **Pronounces** the `19,786` first/last name tuples kept to be _NameKeys,_ which are conceptualized as **the authoritative proxies** for the individual HCRs.
     Each NameKey defines an _OuterDict_ entry or HCR profile that will then be filled in with _InnerDicts_, each innerdict representing a piece of information (i.e., one more key-value pairs) about the HCR coming from a particular source (the source being uniquely identified by a _SourceKey_).
     To be sure, each outerdict entry (corresponding one-to-one to a unique namekey) is guaranteed to receive at least one innerdict at this point – the award row from which the namekey originated.
 
     Recall that in `step_06` above, award rows were deduplicated using an exact string match of the first/last name tuple to produce namekeys. This has an evident consequence:
     if we were to map a single HCR namekey back to award rows using the same exact-string-match rule, we could potentially receive one-to-many namekey-to-row matches.
-    Note specifically that no award row or draw number would be privileged in such back-matching.
-    As such, there is no way to tell which of such reversely matching award rows or draw numbers the namekey originated from, as it effectively could have originated from any of these.
+    Note that the first draw for the namekey is designated as its originating award row even though the name tuple may back-match several award rows.
 
     Consider, however, that all variations of name spellings beyond literal duplicates were preserved among namekeys.
     For example, `first='John R' last='Smith'` and `first='John R.' last='Smith'` would be different award rows, lacking an exact string match, thereby producing distinct namekeys.
@@ -84,8 +83,6 @@ These limitations are partially mitigated:
 
 1.  As clarified for `step_10`, if there are multiple outerdict entries containing the exact same set of innerdicts, regardless of the outerdict entry's namekey, only one gets a rendered card.
 
-    At this point, it would perhaps have been desirable to also preserve the linkage between the kept outerdict entry, its one-to-one unique namekey, and ultimately – the originating draw number.
-    However, as clarified for `step_06` above, the connection between the originating award row (and, therefore, its draw number) and the produced namekey is lost under the current logic.
 2.  Thanks to the deduplication of outerdict entries that happens at `step_10`, some of the falsely distinct namekeys do not get a rendered card.
 
     However, this only addresses this issue within the capacity of the matching rules.
@@ -110,14 +107,13 @@ Let us consider each resource group in isolation:
     Rows that match exactly are accounted for (i.e., deduplicated) when they are reduced to namekeys.
     This amounts to `59665 - 19786 = 39879` rows.
 
-    The undesirable loss is the connection to the originating award row's draw number, as already mentioned above, and this needs to be addressed.
 
-    Another source of undesirable loss is the `4` excluded rows where the first or the last name is empty. These have effectively been matched to the corresponding individual HCRs already (manually, see `./excluded_rows/`).
+    The undesirable loss is the `4` excluded rows where the first or the last name is empty. These have effectively been matched to the corresponding individual HCRs already (manually, see `./excluded_rows/`).
     Honestly, given the highly lossy status of the data when one of the names is missing, perhaps this should stay this way.
     While not reflected in the `excluded_rows` analysis, I have also reviewed each of these HCRs manually, and I have attempted OpenAlex author search on these ones, and yes I confirm that these are highly error-prone and highly risky for automated matching.
     As such, I would reinforce manual matching as the right policy for excluded award rows even under a hypothetical or future scale-up (i.e., beyond the `59,665` rows).
 
-    The remaining award rows, i.e., the `19,786` distinct namekeys corresponding one-to-one to the originating row (assuming this correspondence is preserved as desired), require fuzzy string matching.
+    The remaining award rows, i.e., the `19,786` distinct namekeys corresponding one-to-one to the designated originating row, require fuzzy string matching.
     This is currently being done using obscure, heuristical `xlsx_name` match rules `v1/v2`, which are not very easy to defend and overall leave more to be desired.
     And, as mentioned above, the rule refuses to match a certain subset of namekeys, perceived to have a higher risk of false matches (both positive and negative), deferring them to manual review.
 2.  **Manually augmented Word documents.**
@@ -127,7 +123,7 @@ Let us consider each resource group in isolation:
     An obscure, complex heuristical matching rule that relies on all of the names, hits, and live OpenAlex API calls has been devised and used to establish these matches.
     As mentioned above, the rule refuses to match a certain subset of namekeys, perceived to have a higher risk of false positive or false negative matches, deferring them to manual review.
 
-Speculatively, if there was an authoritative mechanism to match all of the `19,786` distinct namekeys, one-to-one, to a single best SciSciNet v2/OpenAlex `authorid` _to begin with_ (i.e., back at `step_06`), this would allow us to _collate_ the award keys (leveraging the one-to-one linkage to the originating row – assumed established, see above) by `authorid`, thereby solving _both_ the Excel and SciSciNet v2 matching problem at the same time (the Word matching problem assumed ceased to exist - see above).
+Speculatively, if there was an authoritative mechanism to match all of the `19,786` distinct namekeys, one-to-one, to a single best SciSciNet v2/OpenAlex `authorid` _to begin with_ (i.e., back at `step_06`), this would allow us to _collate_ the award keys (leveraging the designated one-to-one linkage to the originating row) by `authorid`, thereby solving _both_ the Excel and SciSciNet v2 matching problem at the same time (the Word matching problem assumed ceased to exist - see above).
 
 Perhaps the following could be a promising candidate for such a mechanism - citing from ChatGPT-6-Pro (as of 2026-11-10):
 

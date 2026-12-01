@@ -25,7 +25,7 @@ from src.helpers.vars import (
     KTP_LAST_NAME_COL,
     KTP_POPULATION_INDEX_COL,
 )
-from src.steps.step_06_build_outerdict_stub import excluded_name_condition_sql
+from src.helpers.outerdict_utils import excluded_name_condition_sql
 
 DB_PATH = Path("data/scisci_process.duckdb")
 MATCH_LABEL = "excluded_rows_match"

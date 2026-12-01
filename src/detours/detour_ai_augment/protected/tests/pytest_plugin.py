@@ -825,7 +825,7 @@ def completed_query_fixture_process() -> None:
             for namekey, lines in rows:
                 row = json.loads(lines.splitlines()[0])
                 row.update(dict.fromkeys(DOCX_COLUMNS, "NR"))
-                row.update({KTP_FILENAME_COL: "fixture_DR.docx", KTP_FRAGMENT_COL: 1,
+                row.update({KTP_FILENAME_COL: "fixture_DR.docx", KTP_FRAGMENT_COL: "1",
                             KTP_FRAGMENT_TYPE_COL: "docx_table"})
                 documents.append((namekey, json.dumps(row)))
             connection.executemany(

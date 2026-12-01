@@ -1,10 +1,12 @@
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from src.helpers.data_models import (
+    CompositeRegisteredResource,
     FragmentType,
     RegisteredResource,
     ResourceGroup,
@@ -110,6 +112,38 @@ class TestRegisteredResource:
         assert str(path) == "/data/test.csv"
 
 
+class TestCompositeRegisteredResource:
+    def test_iter_files_retains_existing_members_and_order(self):
+        first = RegisteredResource(
+            name="authors.parquet", hash="first", group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.AUTHOR_ID, verify_hash_on_init=False,
+        )
+        second = RegisteredResource(
+            name="papers.parquet", hash="second", group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.PAPER_ID, verify_hash_on_init=False,
+        )
+
+        composite = CompositeRegisteredResource(
+            group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.AUTHOR_ID,
+            resources=[second, first],
+        )
+
+        assert list(first.iter_files()) == [first]
+        assert list(composite.iter_files()) == [second, first]
+        assert composite.name == json.dumps(["papers.parquet", "authors.parquet"])
+        assert composite.resources[0] is second
+        assert composite.resources[1] is first
+
+    def test_members_must_be_existing_registered_resources(self):
+        with pytest.raises(ValidationError, match="RegisteredResource"):
+            CompositeRegisteredResource(
+                group=ResourceGroup.SCISCINET_HF,
+                fragment_type=FragmentType.AUTHOR_ID,
+                resources=[{"name": "authors.parquet"}],
+            )
+
+
 class TestSourceKey:
     """Test suite for SourceKey model."""
     
@@ -157,6 +191,107 @@ class TestSourceKey:
         # sample_resource has AUTHOR_ID, but key has PAPER_ID
         with pytest.raises(ValueError, match="doesn't match"):
             SourceKey.from_string_key("authors.parquet#paper_id:P123", sample_resource)
+
+    def test_json_key_roundtrip_excel_row(self):
+        resource = RegisteredResource(
+            name="2014_HCR.xlsx",
+            hash="abc123",
+            group=ResourceGroup.HCR_LISTS_2024_ZIP,
+            fragment_type=FragmentType.EXCEL_ROW,
+            verify_hash_on_init=False,
+        )
+        original = SourceKey(resource=resource, fragment="806")
+
+        key = original.to_json_key()
+
+        assert json.loads(key) == {
+            "ktp.filename": "2014_HCR.xlsx",
+            "ktp.fragment": {"type": "excel_row", "excel_row": "806"},
+        }
+        restored = SourceKey.from_json_key(key, resource)
+        assert restored.resource == resource
+        assert restored.fragment == "806"
+        assert restored.fragment.type == FragmentType.EXCEL_ROW
+
+        leading_zero = SourceKey(resource=resource, fragment="0806")
+        assert json.loads(leading_zero.to_json_key())["ktp.fragment"]["excel_row"] == "0806"
+        leading_zero_restored = SourceKey.from_json_key(leading_zero.to_json_key(), resource)
+        assert leading_zero_restored.fragment == "0806"
+
+    def test_json_key_preserves_author_id_string(self, sample_resource):
+        original = SourceKey(resource=sample_resource, fragment="A12345")
+
+        key = original.to_json_key()
+
+        assert json.loads(key) == {
+            "ktp.filename": "authors.parquet",
+            "ktp.fragment": {"type": "author_id", "author_id": "A12345"},
+        }
+        assert SourceKey.from_json_key(key, sample_resource).fragment == "A12345"
+
+    def test_json_key_uses_composite_resource_name(self, sample_resource):
+        papers = RegisteredResource(
+            name="papers.parquet",
+            hash="def456",
+            group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.PAPER_ID,
+            verify_hash_on_init=False,
+        )
+        composite = CompositeRegisteredResource(
+            group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.AUTHOR_ID,
+            resources=[papers, sample_resource],
+        )
+        original = SourceKey(resource=composite, fragment="A12345")
+        key = original.to_json_key()
+        restored = SourceKey.from_json_key(key, composite)
+
+        assert isinstance(restored.resource, CompositeRegisteredResource)
+        assert restored.resource is composite
+        assert restored.fragment == "A12345"
+        assert restored.fragment.type == FragmentType.AUTHOR_ID
+        assert json.loads(restored.to_json_key()) == {
+            "ktp.filename": json.dumps(["papers.parquet", "authors.parquet"]),
+            "ktp.fragment": {"type": "author_id", "author_id": "A12345"},
+        }
+        assert SourceKey.from_string_key(original.to_string_key(), composite) == restored
+        reversed_composite = CompositeRegisteredResource(
+            group=ResourceGroup.SCISCINET_HF,
+            fragment_type=FragmentType.AUTHOR_ID,
+            resources=[sample_resource, papers],
+        )
+        with pytest.raises(ValueError, match="filename"):
+            SourceKey.from_json_key(key, reversed_composite)
+        with pytest.raises(ValueError, match="filename"):
+            SourceKey.from_json_key(json.dumps({
+                "ktp.filename": ["papers.parquet", "authors.parquet"],
+                "ktp.fragment": {"type": "author_id", "author_id": "A12345"},
+            }), composite)
+        with pytest.raises(ValueError, match="fragment type"):
+            SourceKey.from_json_key(json.dumps({
+                "ktp.filename": composite.name,
+                "ktp.fragment": {"type": "paper_id", "paper_id": "P12345"},
+            }), composite)
+        with pytest.raises(ValidationError):
+            SourceKey(resource=[papers, sample_resource], fragment="A12345")
+
+    def test_json_key_rejects_mismatched_resource_and_fragment(self, sample_resource):
+        with pytest.raises(ValueError, match="filename"):
+            SourceKey.from_json_key(json.dumps({
+                "ktp.filename": "other.parquet",
+                "ktp.fragment": {"type": "author_id", "author_id": "A12345"},
+            }), sample_resource)
+        with pytest.raises(ValidationError, match="valid string"):
+            SourceKey.from_json_key(json.dumps({
+                "ktp.filename": "authors.parquet",
+                "ktp.fragment": {"type": "author_id", "author_id": 12345},
+            }), sample_resource)
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+            SourceKey.from_json_key(json.dumps({
+                "ktp.filename": "authors.parquet",
+                "ktp.fragment": {"type": "author_id", "author_id": "A12345"},
+                "unexpected": True,
+            }), sample_resource)
 
 
 class TestRegisteredResourceEnhanced:

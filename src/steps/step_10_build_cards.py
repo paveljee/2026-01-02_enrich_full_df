@@ -20,6 +20,13 @@ from ..helpers.duckdb_utils import (
     register_frame,
 )
 from ..helpers.jsonlines import dumps_jsonlines
+from ..helpers.outerdict_utils import (
+    archived_outerdict_message,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+    more_excluded_message,
+    outerdict_keys_message,
+)
 from ..helpers.schema import (
     CARD_PARTITION_REVIEW_ROWS_TABLE,
     CARD_PARTITION_REVIEW_VIEW,
@@ -39,6 +46,7 @@ from ..helpers.vars import (
     DOCX_ROW_INDEX_COL,
     DOCX_TABLE_INDEX_COL,
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     HCR_CATEGORY_COL,
     HCR_XLSX_KEY_PREFIX,
     KTP_DOCX_MATCH_COL,
@@ -97,13 +105,6 @@ from ..helpers.vars import (
     SSNAD_WORKS_COUNT_COL,
     STEP_BUILD_CARDS,
     STEP_BUILD_OUTERDICT_EXCLUDED_LOG_MAX_ROWS,
-)
-from .shared import (
-    archived_outerdict_message,
-    draw_sort_ctes_sql,
-    draw_sort_order_by_sql,
-    more_excluded_message,
-    outerdict_keys_message,
 )
 
 CARD_PARTITION_FRAME_TABLE = "card_partition_frame"
@@ -467,7 +468,7 @@ def _draw_sort_key(value: object | None) -> tuple[int, int, str]:
     raw = str(value).strip()
     if not raw:
         return (3, 999999999, "")
-    if raw.startswith("pilot."):
+    if raw.startswith(DRAW_PILOT_PREFIX):
         try:
             return (0, int(raw.split(".", 1)[1]), raw)
         except (IndexError, ValueError):
@@ -1348,17 +1349,7 @@ def _exclude_later_equal_source_sets(
     kept: dict[tuple[str, str], NameKey] = {}
     excluded_owner: dict[tuple[str, str], NameKey] = {}
 
-    ordered_items = sorted(
-        items,
-        key=lambda item: (
-            min(
-                (_draw_sort_key(inner.data.get(DRAW_LABEL)) for inner in item[1]),
-                default=_draw_sort_key(None),
-            ),
-            item[0].first_name,
-            item[0].last_name,
-        ),
-    )
+    ordered_items = items
     for namekey, inners in ordered_items:
         if not inners:
             continue

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Callable, Final
 
 CARD_INTRODUCTION = """## Introduction
@@ -12,6 +13,10 @@ Last modified (introduction): February 24, 2026
 Date of report: {}
 """
 
+DRAW_PILOT_PREFIX = "pilot."
+VALID_DRAW_NUMBER_PATTERN: Final[str] = (
+    rf"^(?:{re.escape(DRAW_PILOT_PREFIX)})?[0-9]+$"
+)
 HCR_XLSX_KEY_PREFIX = "hcr_xlsx_"
 MANUAL_EXTRACTIONS_DOCX_KEY_PREFIX = "ri_"
 KTP_AUTHOR_DETAILS_UNNEST_KEY = "ktp_author_details_unnest"
@@ -589,6 +594,33 @@ PILOT_NAME_CATEGORY_TRIPLES: Final[list[tuple[str, str, str]]] = [
     ("Rainer", "Blatt", "Physics"),
 ]
 
+# Cols from population table for cleanup in view after normalization
+HCR_EXCLUDED_COLUMNS: Callable[[list[str]], set[str]] = lambda population_columns: (
+    {
+        KTP_HCR_FILENAME_COL,
+        KTP_HCR_ROW_NUMBER_COL,
+        HCR_FIRST_NAME_COL,
+        HCR_LAST_NAME_COL,
+        KTP_POPULATION_INDEX_COL,
+    }
+    | {
+        col for cols in
+        HCR_XLSX_NAME_COLS.values()
+        for col in cols
+    }
+    | {
+        col for groups
+        in HCR_XLSX_AFFILIATIONS_COLS.values()
+        for cols in groups
+        for col in cols
+    }
+    # Note that the below contain
+    # unique population data and
+    # as such must not be excluded!
+    # signed off: human
+    # | {col for col in population_columns if "unnamed" in col.lower()}
+)
+
 __all__ = [
     "CSV_ROW_INDEX_COL",
     "DOCX_FRAGMENT_COL",
@@ -708,4 +740,5 @@ __all__ = [
     "KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL",
     "KTP_TABLE_1_EMPTY_VALUE_PLACEHOLDERS",
     "KTP_PRIORITY_GROUP_LABELS",
+    "HCR_EXCLUDED_COLUMNS",
 ]

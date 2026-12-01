@@ -12,10 +12,8 @@ from ..helpers.context import (
     StepResult,
 )
 from ..helpers.duckdb_utils import (
-    append_innerdicts_from_jsonlines_table,
     duckdb_quote_identifier,
     duckdb_string_literal,
-    materialize_innerdicts_from_rows_table,
 )
 from ..helpers.files import file_sha256
 from ..helpers.name_matching import (
@@ -28,6 +26,12 @@ from ..helpers.openalex import (
     load_openalex_author_search_log_cache,
     openalex_paper_title_read_model_log_sha256,
     write_openalex_paper_title_read_model,
+)
+from ..helpers.outerdict_utils import (
+    append_innerdicts_from_jsonlines_table,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+    materialize_innerdicts_from_rows_table,
 )
 from ..helpers.parquet_utils import normalize_parquet_column_name, parquet_columns, parquet_filename
 from ..helpers.procedures import ParquetMatchProcedure
@@ -68,6 +72,7 @@ from ..helpers.ssn_hit_selection import (
 )
 from ..helpers.vars import (
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     KTP_ALT_NAME_COL,
     KTP_AUTHOR_DETAILS_UNNEST_KEY,
     KTP_FILENAME_COL,
@@ -122,7 +127,6 @@ from ..helpers.vars import (
     TOP_K_INSTITUTIONS,
     TOP_K_WORKS,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
 
 def _create_parquet_table(
@@ -1333,7 +1337,7 @@ def run(context: PipelineContext) -> StepResult:
                         PARTITION BY nk."{KTP_NAMEKEY_COL}"
                         ORDER BY
                             CASE
-                                WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
+                                WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), '{DRAW_PILOT_PREFIX}') THEN 0
                                 WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
                                 WHEN s."{DRAW_LABEL}" IS NULL
                                   OR trim(CAST(s."{DRAW_LABEL}" AS VARCHAR)) = '' THEN 3
@@ -1341,7 +1345,7 @@ def run(context: PipelineContext) -> StepResult:
                             END,
                             COALESCE(
                                 CASE
-                                    WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.')
+                                    WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), '{DRAW_PILOT_PREFIX}')
                                         THEN TRY_CAST(
                                             split_part(CAST(s."{DRAW_LABEL}" AS VARCHAR), '.', 2)
                                             AS BIGINT
@@ -1363,7 +1367,7 @@ def run(context: PipelineContext) -> StepResult:
         SELECT
             m.name_key AS "{KTP_NAMEKEY_COL}",
             '{parquet_filename_payload}' AS "{KTP_FILENAME_COL}",
-            a."{author_id_col}" AS "{KTP_FRAGMENT_COL}",
+            CAST(a."{author_id_col}" AS VARCHAR) AS "{KTP_FRAGMENT_COL}",
             'author_id' AS "{KTP_FRAGMENT_TYPE_COL}",
             sd."{DRAW_LABEL}" AS "{DRAW_LABEL}",
             m."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",

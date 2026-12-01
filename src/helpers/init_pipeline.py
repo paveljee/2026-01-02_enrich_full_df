@@ -9,7 +9,7 @@ from .config import PipelineConfig
 from .context import PipelineContext
 from .data_models import NameKey, OuterDict
 from .diagnostics import DiagnosticsReport
-from .duckdb_utils import append_innerdicts_from_jsonlines_table
+from .outerdict_utils import append_innerdicts_from_jsonlines_table, draw_order_sql
 from .pipeline_manager import PipelineManager
 from .procedures import DocxMatchProcedure, ParquetMatchProcedure, XlsxMatchProcedure
 from .resource_monitor import ResourceMonitor
@@ -19,9 +19,13 @@ from .schema import (
     OUTERDICT_NAME_VIEW,
     OUTERDICT_STUB_TABLE,
     PARQUET_INNERDICT_TABLE,
+    SAMPLES_WITH_NAMES_VIEW,
     XLSX_INNERDICT_TABLE,
 )
 from .vars import (
+    DRAW_LABEL,
+    KTP_FIRST_NAME_COL,
+    KTP_LAST_NAME_COL,
     KTP_NAMEKEY_COL,
     STEP_BUILD_OUTERDICT,
     STEP_MATCH_DOCX,
@@ -92,10 +96,33 @@ def _reset_pipeline(conn, manager: PipelineManager) -> None:
 
 
 def _load_outerdict_stub(conn, table_name: str) -> OuterDict:
-    rows = conn.execute(
+    stored_rows = conn.execute(
         f'SELECT "{KTP_NAMEKEY_COL}" FROM {table_name}'
     ).fetchall()
-    name_keys = [NameKey.from_json_key(row[0]) for row in rows]
+    stored_keys = {row[0] for row in stored_rows}
+    if len(stored_keys) != len(stored_rows):
+        raise ValueError("Duplicate NameKeys in OuterDict stub")
+
+    draw_order = ", ".join(draw_order_sql(f's."{DRAW_LABEL}"'))
+    sampled_rows = conn.execute(f'''
+        SELECT s."{KTP_FIRST_NAME_COL}", s."{KTP_LAST_NAME_COL}"
+        FROM {SAMPLES_WITH_NAMES_VIEW} s
+        WHERE s."{KTP_FIRST_NAME_COL}" IS NOT NULL
+          AND s."{KTP_LAST_NAME_COL}" IS NOT NULL
+          AND s."{KTP_FIRST_NAME_COL}" <> ''
+          AND s."{KTP_LAST_NAME_COL}" <> ''
+        ORDER BY {draw_order},
+                 s."{KTP_FIRST_NAME_COL}", s."{KTP_LAST_NAME_COL}"
+    ''').fetchall()
+    sampled_name_keys = [
+        NameKey(first_name=first, last_name=last)
+        for first, last in dict.fromkeys(sampled_rows)
+    ]
+    name_keys = [
+        name_key for name_key in sampled_name_keys if name_key.to_json_key() in stored_keys
+    ]
+    if len(name_keys) != len(stored_keys):
+        raise ValueError("OuterDict stub contains NameKeys absent from sampled draws")
     return OuterDict.from_name_keys(name_keys)
 
 

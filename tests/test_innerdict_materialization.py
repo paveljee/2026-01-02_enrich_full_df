@@ -6,11 +6,11 @@ import duckdb
 import pytest
 
 from src.helpers.data_models import OuterDict
-from src.helpers.duckdb_utils import (
+from src.helpers.jsonlines import loads_jsonlines
+from src.helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
     materialize_innerdicts_from_rows_table,
 )
-from src.helpers.jsonlines import loads_jsonlines
 from src.helpers.schema import (
     INNERDICT_SOURCE_RELATIONS,
     INNERDICT_TABLE_SCHEMA,

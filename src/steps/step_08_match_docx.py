@@ -10,12 +10,14 @@ import pandas as pd
 from ..helpers.context import PipelineContext, StepResult
 from ..helpers.data_models import RegisteredResource
 from ..helpers.docx_parse import parse_docx_tables_and_notes
-from ..helpers.duckdb_utils import (
-    append_innerdicts_from_jsonlines_table,
-    materialize_innerdicts_from_rows_table,
-    register_frame,
-)
+from ..helpers.duckdb_utils import register_frame
 from ..helpers.name_matching import docx_match_condition_sql, docx_name_norm_sql
+from ..helpers.outerdict_utils import (
+    append_innerdicts_from_jsonlines_table,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+    materialize_innerdicts_from_rows_table,
+)
 from ..helpers.procedures import DocxMatchProcedure
 from ..helpers.schema import (
     DOCX_INNERDICT_TABLE,
@@ -51,7 +53,6 @@ from ..helpers.vars import (
     RIGHT_NAME_COL,
     STEP_MATCH_DOCX,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
 
 def normalize_docx_column_name(column: str) -> str:
@@ -199,7 +200,7 @@ def run(context: PipelineContext) -> StepResult:
             SELECT
                 nd."{KTP_NAMEKEY_COL}" AS "{KTP_NAMEKEY_COL}",
                 d."{KTP_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
-                d."{KTP_DOCX_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}",
+                CAST(d."{KTP_DOCX_ROW_NUMBER_COL}" AS VARCHAR) AS "{KTP_FRAGMENT_COL}",
                 COALESCE(rr.fragment_type, 'docx_row') AS "{KTP_FRAGMENT_TYPE_COL}",
                 nd."{DRAW_LABEL}" AS "{DRAW_LABEL}",
                 nd."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",

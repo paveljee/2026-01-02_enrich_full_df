@@ -3,18 +3,18 @@ from __future__ import annotations
 import duckdb
 
 from ..helpers.context import PipelineContext, StepResult
-from ..helpers.duckdb_utils import (
+from ..helpers.name_matching import xlsx_match_sql
+from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
     materialize_innerdicts_from_rows_table,
 )
-from ..helpers.name_matching import xlsx_match_sql
 from ..helpers.procedures import XlsxMatchProcedure
 from ..helpers.schema import (
     INNERDICT_SOURCE_RELATIONS,
     OUTERDICT_NAME_VIEW,
-    POPULATION_ECON_TABLE,
-    POPULATION_NAMES_TABLE,
-    POPULATION_TABLE,
+    POPULATION_ECON_VIEW,
     REGISTERED_RESOURCES_TABLE,
     SAMPLES_TABLE,
     XLSX_INNERDICT_TABLE,
@@ -36,7 +36,6 @@ from ..helpers.vars import (
     KTP_HCR_SECONDARY_AFFILIATIONS_COL,
     KTP_LAST_NAME_COL,
     KTP_NAMEKEY_COL,
-    KTP_POPULATION_INDEX_COL,
     KTP_PRIORITY_COL,
     KTP_PRIORITY_GROUP_COL,
     KTP_XLSX_MATCH_COL,
@@ -49,7 +48,6 @@ from ..helpers.vars import (
     KTP_XLSX_MATCH_RULE_V2,
     STEP_MATCH_XLSX,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql, hcr_excluded_columns
 
 
 def run(context: PipelineContext) -> StepResult:
@@ -59,10 +57,11 @@ def run(context: PipelineContext) -> StepResult:
         raise ValueError("Resources not initialized. Run register_resources first.")
 
     conn: duckdb.DuckDBPyConnection = context.conn
-    population_columns = [row[0] for row in conn.execute(f"DESCRIBE {POPULATION_TABLE}").fetchall()]
-    hcr_excluded = hcr_excluded_columns(population_columns)
+    population_columns = [
+        row[0] for row in conn.execute(f"DESCRIBE {POPULATION_ECON_VIEW}").fetchall()
+    ]
     hcr_payload_columns = [
-        col for col in population_columns if col.startswith("hcr.") and col not in hcr_excluded
+        col for col in population_columns if col.startswith("hcr.")
     ]
     hcr_payload_select = ",\n                ".join([f'p."{col}"' for col in hcr_payload_columns])
     hcr_payload_suffix = f",\n                {hcr_payload_select}" if hcr_payload_select else ""
@@ -75,8 +74,8 @@ def run(context: PipelineContext) -> StepResult:
         use_v2=use_name_tokens_v2,
         source_first_expr=f'nk."{KTP_FIRST_NAME_COL}"',
         source_last_expr=f'nk."{KTP_LAST_NAME_COL}"',
-        target_first_expr=f'n."{KTP_FIRST_NAME_COL}"',
-        target_last_expr=f'n."{KTP_LAST_NAME_COL}"',
+        target_first_expr=f'p."{KTP_FIRST_NAME_COL}"',
+        target_last_expr=f'p."{KTP_LAST_NAME_COL}"',
         rule_key=KTP_XLSX_MATCH_RULE_KEY,
         rule_v1=KTP_XLSX_MATCH_RULE_V1,
         rule_v2=KTP_XLSX_MATCH_RULE_V2,
@@ -90,11 +89,11 @@ def run(context: PipelineContext) -> StepResult:
             {match_sql.base_select_keyword}
                 nd."{KTP_NAMEKEY_COL}",
                 p."{KTP_HCR_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
-                p."{KTP_HCR_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}",
+                CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR) AS "{KTP_FRAGMENT_COL}",
                 COALESCE(p.resource_fragment_type, 'excel_row') AS "{KTP_FRAGMENT_TYPE_COL}",
                 s."{DRAW_LABEL}" AS "{DRAW_LABEL}",
-                p.pop_first AS "{KTP_FIRST_NAME_COL}",
-                p.pop_last AS "{KTP_LAST_NAME_COL}",
+                nd."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
+                nd."{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}",
                 json_object(
                     {match_sql.rule_payload_entry}
                     '{KTP_XLSX_MATCH_NAMEKEY_TOKENS_KEY}', to_json(nd.nd_first_tokens),
@@ -114,7 +113,7 @@ def run(context: PipelineContext) -> StepResult:
               ON {match_sql.condition}
             LEFT JOIN {SAMPLES_TABLE} s
               ON s."{KTP_FILENAME_COL}" = p."{KTP_HCR_FILENAME_COL}"
-             AND s."{KTP_FRAGMENT_COL}" = p."{KTP_HCR_ROW_NUMBER_COL}"
+             AND s."{KTP_FRAGMENT_COL}" = CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR)
             WHERE p."{KTP_HCR_FILENAME_COL}" IS NOT NULL
     """
     if match_sql.match_path_priority_expr:
@@ -164,22 +163,18 @@ def run(context: PipelineContext) -> StepResult:
             SELECT
                 p."{KTP_HCR_FILENAME_COL}",
                 p."{KTP_HCR_ROW_NUMBER_COL}",
-                n."{KTP_FIRST_NAME_COL}" AS pop_first,
-                n."{KTP_LAST_NAME_COL}" AS pop_last,
+                p."{KTP_FIRST_NAME_COL}" AS pop_first,
+                p."{KTP_LAST_NAME_COL}" AS pop_last,
                 {match_sql.pop_names_fields}
-                e."{KTP_ECONOMIES_COL}" AS "{KTP_ECONOMIES_COL}",
-                e."{KTP_ECONOMIES_INCOME_GROUP_COL}" AS "{KTP_ECONOMIES_INCOME_GROUP_COL}",
-                e."{KTP_ECONOMY_MATCH_COL}" AS "{KTP_ECONOMY_MATCH_COL}",
-                e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}" AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
-                e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}" AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
-                e."{KTP_PRIORITY_COL}" AS "{KTP_PRIORITY_COL}",
-                e."{KTP_PRIORITY_GROUP_COL}" AS "{KTP_PRIORITY_GROUP_COL}",
+                p."{KTP_ECONOMIES_COL}" AS "{KTP_ECONOMIES_COL}",
+                p."{KTP_ECONOMIES_INCOME_GROUP_COL}" AS "{KTP_ECONOMIES_INCOME_GROUP_COL}",
+                p."{KTP_ECONOMY_MATCH_COL}" AS "{KTP_ECONOMY_MATCH_COL}",
+                p."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}" AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
+                p."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}" AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
+                p."{KTP_PRIORITY_COL}" AS "{KTP_PRIORITY_COL}",
+                p."{KTP_PRIORITY_GROUP_COL}" AS "{KTP_PRIORITY_GROUP_COL}",
                 rr.fragment_type AS resource_fragment_type{hcr_payload_suffix}
-            FROM {POPULATION_TABLE} p
-            JOIN {POPULATION_NAMES_TABLE} n
-              ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
-            LEFT JOIN {POPULATION_ECON_TABLE} e
-              ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"
+            FROM {POPULATION_ECON_VIEW} p
             LEFT JOIN {REGISTERED_RESOURCES_TABLE} rr
               ON rr.resource_name = p."{KTP_HCR_FILENAME_COL}"
         ){match_sql.extra_ctes},

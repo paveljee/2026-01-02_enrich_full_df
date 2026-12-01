@@ -1,17 +1,50 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from typing import cast
 
 import duckdb
 import pytest
 
+from src.helpers.context import PipelineContext
+from src.helpers.data_models import NameKey, OuterDict
 from src.helpers.duckdb_extensions import load_duckdb_extension_from_config_path
 from src.helpers.name_matching import xlsx_match_sql
+from src.helpers.schema import (
+    OUTERDICT_NAME_VIEW,
+    POPULATION_ECON_TABLE,
+    POPULATION_ECON_VIEW,
+    POPULATION_NAMES_TABLE,
+    POPULATION_TABLE,
+    REGISTERED_RESOURCES_TABLE,
+    SAMPLES_TABLE,
+)
 from src.helpers.vars import (
+    DRAW_LABEL,
+    HCR_CATEGORY_COL,
+    KTP_ECONOMIES_COL,
+    KTP_ECONOMIES_INCOME_GROUP_COL,
+    KTP_ECONOMY_MATCH_COL,
+    KTP_FILENAME_COL,
+    KTP_FIRST_NAME_COL,
+    KTP_FRAGMENT_COL,
+    KTP_HCR_FILENAME_COL,
+    KTP_HCR_PRIMARY_AFFILIATIONS_COL,
+    KTP_HCR_ROW_NUMBER_COL,
+    KTP_HCR_SECONDARY_AFFILIATIONS_COL,
+    KTP_LAST_NAME_COL,
+    KTP_NAMEKEY_COL,
+    KTP_POPULATION_INDEX_COL,
+    KTP_PRIORITY_COL,
+    KTP_PRIORITY_GROUP_COL,
+    KTP_XLSX_MATCH_COL,
+    KTP_XLSX_MATCH_FIRST_TOKENS_KEY,
     KTP_XLSX_MATCH_RULE_KEY,
     KTP_XLSX_MATCH_RULE_V1,
     KTP_XLSX_MATCH_RULE_V2,
 )
+from src.steps.step_07_match_xlsx import run as run_step_07
 
 
 def _connect() -> duckdb.DuckDBPyConnection:
@@ -386,3 +419,99 @@ def test_v2_fallback_rules_apply_to_last_names() -> None:
         target_first="John",
         target_last="Smith R B",
     )
+
+
+@pytest.mark.parametrize("xlsx_name_version", [1, 2])
+def test_step7_innerdict_names_follow_namekey_for_variant_match(
+    xlsx_name_version: int,
+) -> None:
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("CREATE MACRO unaccent(x) AS x")
+        conn.execute(
+            f'CREATE TABLE {POPULATION_TABLE} ('
+            f'"{KTP_HCR_FILENAME_COL}" VARCHAR, "{KTP_HCR_ROW_NUMBER_COL}" BIGINT, '
+            f'"{KTP_POPULATION_INDEX_COL}" BIGINT, "{HCR_CATEGORY_COL}" VARCHAR)'
+        )
+        conn.execute(
+            f"INSERT INTO {POPULATION_TABLE} VALUES "
+            "('hcr.xlsx', 1, 1, 'Chemistry'), ('hcr.xlsx', 2, 2, 'Chemistry')"
+        )
+        conn.execute(
+            f'CREATE TABLE {POPULATION_NAMES_TABLE} ('
+            f'"{KTP_POPULATION_INDEX_COL}" BIGINT, "{KTP_FIRST_NAME_COL}" VARCHAR, '
+            f'"{KTP_LAST_NAME_COL}" VARCHAR)'
+        )
+        conn.execute(
+            f"INSERT INTO {POPULATION_NAMES_TABLE} VALUES "
+            "(1, 'Ann Marie', 'Smith'), (2, 'Ann', 'Smith')"
+        )
+        economy_cols = (
+            KTP_ECONOMIES_COL, KTP_ECONOMIES_INCOME_GROUP_COL, KTP_ECONOMY_MATCH_COL,
+            KTP_HCR_PRIMARY_AFFILIATIONS_COL, KTP_HCR_SECONDARY_AFFILIATIONS_COL,
+            KTP_PRIORITY_COL, KTP_PRIORITY_GROUP_COL,
+        )
+        economy_schema = ", ".join(f'"{col}" VARCHAR' for col in economy_cols)
+        conn.execute(
+            f'CREATE TABLE {POPULATION_ECON_TABLE} '
+            f'("{KTP_POPULATION_INDEX_COL}" BIGINT, {economy_schema})'
+        )
+        conn.execute(
+            f'INSERT INTO {POPULATION_ECON_TABLE} ("{KTP_POPULATION_INDEX_COL}") '
+            "VALUES (1), (2)"
+        )
+        economy_select = ", ".join(f'e."{col}"' for col in economy_cols)
+        conn.execute(
+            f'CREATE VIEW {POPULATION_ECON_VIEW} AS '
+            f'SELECT p.*, n."{KTP_FIRST_NAME_COL}", n."{KTP_LAST_NAME_COL}", '
+            f'{economy_select} FROM {POPULATION_TABLE} p '
+            f'JOIN {POPULATION_NAMES_TABLE} n '
+            f'ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}" '
+            f'JOIN {POPULATION_ECON_TABLE} e '
+            f'ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"'
+        )
+        conn.execute(
+            f"CREATE TABLE {REGISTERED_RESOURCES_TABLE} "
+            "(resource_name VARCHAR, fragment_type VARCHAR)"
+        )
+        conn.execute(
+            f'CREATE TABLE {SAMPLES_TABLE} ('
+            f'"{KTP_FILENAME_COL}" VARCHAR, "{KTP_FRAGMENT_COL}" VARCHAR, '
+            f'"{DRAW_LABEL}" VARCHAR)'
+        )
+        conn.execute(f"INSERT INTO {SAMPLES_TABLE} VALUES ('hcr.xlsx', '1', '1')")
+        namekey = NameKey(first_name="Ann Marie", last_name="Smith")
+        conn.execute(
+            f'CREATE TABLE {OUTERDICT_NAME_VIEW} ('
+            f'"{KTP_NAMEKEY_COL}" VARCHAR, "{KTP_FIRST_NAME_COL}" VARCHAR, '
+            f'"{KTP_LAST_NAME_COL}" VARCHAR)'
+        )
+        conn.execute(
+            f"INSERT INTO {OUTERDICT_NAME_VIEW} VALUES (?, ?, ?)",
+            [namekey.to_json_key(), namekey.first_name, namekey.last_name],
+        )
+        outer_dict = OuterDict.from_name_keys([namekey])
+        context = cast(PipelineContext, SimpleNamespace(
+            conn=conn,
+            outer_dict=outer_dict,
+            resources=object(),
+            config=SimpleNamespace(match_rule_version=SimpleNamespace(xlsx_name=xlsx_name_version)),
+        ))
+
+        run_step_07(context)
+
+        inners = outer_dict.get_inner_by_key(namekey.to_json_key())
+        assert {inner.data[KTP_FRAGMENT_COL] for inner in inners} == {"1", "2"}
+        assert all(
+            (inner.data[KTP_FIRST_NAME_COL], inner.data[KTP_LAST_NAME_COL])
+            == (namekey.first_name, namekey.last_name)
+            for inner in inners
+        )
+        assert all(inner.data[HCR_CATEGORY_COL] == "Chemistry" for inner in inners)
+        target_inner = next(inner for inner in inners if inner.data[KTP_FRAGMENT_COL] == "2")
+        assert all(col in target_inner.data for col in economy_cols)
+        assert json.loads(target_inner.data[KTP_XLSX_MATCH_COL])[
+            KTP_XLSX_MATCH_FIRST_TOKENS_KEY
+        ] == ["ann"]
+    finally:
+        conn.close()

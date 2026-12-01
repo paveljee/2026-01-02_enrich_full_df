@@ -27,10 +27,10 @@ import pandas as pd
 
 from ..helpers.config import SampleDrawSpec
 from ..helpers.context import PipelineContext, StepResult
-from ..helpers.duckdb_utils import draw_order_sql, register_frame
+from ..helpers.duckdb_utils import register_frame
+from ..helpers.outerdict_utils import draw_order_sql
 from ..helpers.schema import (
-    POPULATION_ECON_TABLE,
-    POPULATION_NAMES_TABLE,
+    POPULATION_ECON_VIEW,
     POPULATION_TABLE,
     SAMPLES_TABLE,
     SAMPLES_VIEW,
@@ -38,26 +38,20 @@ from ..helpers.schema import (
 )
 from ..helpers.vars import (
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     HCR_CATEGORY_COL,
     HCR_FIRST_NAME_COL,
     HCR_LAST_NAME_COL,
-    KTP_ECONOMIES_COL,
-    KTP_ECONOMIES_INCOME_GROUP_COL,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
     KTP_HCR_FILENAME_COL,
-    KTP_HCR_PRIMARY_AFFILIATIONS_COL,
     KTP_HCR_ROW_NUMBER_COL,
-    KTP_HCR_SECONDARY_AFFILIATIONS_COL,
     KTP_LAST_NAME_COL,
     KTP_POPULATION_INDEX_COL,
-    KTP_PRIORITY_COL,
-    KTP_PRIORITY_GROUP_COL,
     PILOT_NAME_CATEGORY_TRIPLES,
     STEP_SAMPLE_POPULATION,
 )
-from .shared import hcr_excluded_columns
 
 
 def _append_samples(conn: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> None:
@@ -220,7 +214,7 @@ def run(context: PipelineContext) -> StepResult:
             f"""
             SELECT s.sample_id,
                    p."{KTP_HCR_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
-                   p."{KTP_HCR_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}"
+                   CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR) AS "{KTP_FRAGMENT_COL}"
             FROM {POPULATION_TABLE} p
             JOIN sample_indices s
               ON p."{KTP_POPULATION_INDEX_COL}" = s."{KTP_POPULATION_INDEX_COL}"
@@ -235,7 +229,7 @@ def run(context: PipelineContext) -> StepResult:
     pilot_df = conn.execute(
         f"""
         SELECT p."{KTP_HCR_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
-               p."{KTP_HCR_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}",
+               CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR) AS "{KTP_FRAGMENT_COL}",
                p."{HCR_FIRST_NAME_COL}",
                p."{HCR_LAST_NAME_COL}",
                p."{HCR_CATEGORY_COL}"
@@ -260,7 +254,7 @@ def run(context: PipelineContext) -> StepResult:
             [HCR_FIRST_NAME_COL, HCR_LAST_NAME_COL, HCR_CATEGORY_COL]
         ].apply(tuple, axis=1).map(order_map)
         pilot_df = pilot_df.sort_values("__order").drop(columns="__order")
-        pilot_df[DRAW_LABEL] = "pilot." + (
+        pilot_df[DRAW_LABEL] = DRAW_PILOT_PREFIX + (
             pilot_df.reset_index(drop=True).index + 1
         ).astype(str)
         _append_samples(conn, pilot_df[[KTP_FILENAME_COL, KTP_FRAGMENT_COL, DRAW_LABEL]])
@@ -270,45 +264,16 @@ def run(context: PipelineContext) -> StepResult:
             f"but found none in population for {context.config.pilot_xlsx_name}."
         )
 
-    p_columns = [row[0] for row in conn.execute(f"DESCRIBE {POPULATION_TABLE}").fetchall()]
-    excluded_p_cols = hcr_excluded_columns(p_columns) | {
-        KTP_HCR_FILENAME_COL,
-        KTP_HCR_ROW_NUMBER_COL,
-        KTP_POPULATION_INDEX_COL,
-    }
-    p_extra_cols = [col for col in p_columns if col not in excluded_p_cols]
-    p_extra_select = ", ".join([f'p."{col}"' for col in p_extra_cols])
-
-    select_parts = [
-        f'p."{KTP_POPULATION_INDEX_COL}" AS "{KTP_POPULATION_INDEX_COL}"',
-        f's."{KTP_FILENAME_COL}" AS "{KTP_FILENAME_COL}"',
-        f's."{KTP_FRAGMENT_COL}" AS "{KTP_FRAGMENT_COL}"',
-        f's."{DRAW_LABEL}" AS "{DRAW_LABEL}"',
-        f'n."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}"',
-        f'n."{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}"',
-        p_extra_select,
-        f'e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}" AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}"',
-        f'e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}" AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}"',
-        f'e."{KTP_ECONOMIES_COL}" AS "{KTP_ECONOMIES_COL}"',
-        f'e."{KTP_ECONOMIES_INCOME_GROUP_COL}" AS "{KTP_ECONOMIES_INCOME_GROUP_COL}"',
-        f'e."{KTP_PRIORITY_COL}" AS "{KTP_PRIORITY_COL}"',
-        f'e."{KTP_PRIORITY_GROUP_COL}" AS "{KTP_PRIORITY_GROUP_COL}"',
-    ]
-    select_expr = ", ".join(part for part in select_parts if part)
     draw_order = ", ".join(draw_order_sql(f's."{DRAW_LABEL}"'))
 
     conn.execute(
         f"""
         CREATE OR REPLACE VIEW {SAMPLES_VIEW} AS
-        SELECT {select_expr}
+        SELECT s.*, p.*
         FROM {SAMPLES_TABLE} s
-        JOIN {POPULATION_TABLE} p
+        JOIN {POPULATION_ECON_VIEW} p
           ON s."{KTP_FILENAME_COL}" = p."{KTP_HCR_FILENAME_COL}"
-         AND s."{KTP_FRAGMENT_COL}" = p."{KTP_HCR_ROW_NUMBER_COL}"
-        JOIN {POPULATION_NAMES_TABLE} n
-          ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
-        JOIN {POPULATION_ECON_TABLE} e
-          ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"
+         AND s."{KTP_FRAGMENT_COL}" = CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR)
         ORDER BY {draw_order}
         """
     )
@@ -317,13 +282,11 @@ def run(context: PipelineContext) -> StepResult:
         f"""
         CREATE OR REPLACE VIEW {SAMPLES_WITH_NAMES_VIEW} AS
         SELECT s."{KTP_FILENAME_COL}", s."{KTP_FRAGMENT_COL}", s."{DRAW_LABEL}",
-               n."{KTP_FIRST_NAME_COL}", n."{KTP_LAST_NAME_COL}"
+               p."{KTP_FIRST_NAME_COL}", p."{KTP_LAST_NAME_COL}"
         FROM {SAMPLES_TABLE} s
-        JOIN {POPULATION_TABLE} p
+        JOIN {POPULATION_ECON_VIEW} p
           ON s."{KTP_FILENAME_COL}" = p."{KTP_HCR_FILENAME_COL}"
-         AND s."{KTP_FRAGMENT_COL}" = p."{KTP_HCR_ROW_NUMBER_COL}"
-        JOIN {POPULATION_NAMES_TABLE} n
-          ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
+         AND s."{KTP_FRAGMENT_COL}" = CAST(p."{KTP_HCR_ROW_NUMBER_COL}" AS VARCHAR)
         """
     )
 

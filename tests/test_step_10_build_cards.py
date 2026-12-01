@@ -461,42 +461,42 @@ def test_run_mode4_selects_and_publishes_without_partition_db_writes(
     assert any("Output write progress" in message for message in log_messages)
 
 
-def test_equal_source_sets_keep_first_pilot_draw_and_exclude_empty_keys() -> None:
+def test_equal_source_sets_keep_first_outerdict_namekey_and_exclude_empty_keys() -> None:
     first = _name("Ada", "First")
     later = _name("Ada", "Later")
     different = _name("Ada", "Different")
     empty = _name("Ada", "Empty")
-    outer = OuterDict.from_name_keys([later, different, empty, first])
+    outer = OuterDict.from_name_keys([first, different, later, empty])
 
     for namekey, draw in ((first, "pilot.2"), (later, "pilot.10"), (different, "1")):
         outer.add_inner(namekey, _inner({
             KTP_FILENAME_COL: "hcr.xlsx",
             KTP_FRAGMENT_TYPE_COL: "excel_row",
-            KTP_FRAGMENT_COL: 11,
+            KTP_FRAGMENT_COL: "11",
             DRAW_LABEL: draw,
         }))
     for namekey, draw in ((first, "pilot.2"), (later, "pilot.10")):
         outer.add_inner(namekey, _inner({
             KTP_FILENAME_COL: "extra.docx",
             KTP_FRAGMENT_TYPE_COL: "docx_row",
-            KTP_FRAGMENT_COL: 7,
+            KTP_FRAGMENT_COL: "7",
             DRAW_LABEL: draw,
         }))
 
     messages: list[str] = []
     active, excluded = step10._exclude_later_equal_source_sets(outer, messages.append)
 
-    assert list(active.keys()) == [different.to_json_key(), first.to_json_key()]
+    assert list(active.keys()) == [first.to_json_key(), different.to_json_key()]
     assert list(excluded.keys()) == [later.to_json_key(), empty.to_json_key()]
     assert excluded.to_serializable() == {
         later.to_json_key(): [
             {
                 KTP_FILENAME_COL: "hcr.xlsx",
-                KTP_FRAGMENT_COL: {"type": "excel_row", "excel_row": 11},
+                KTP_FRAGMENT_COL: {"type": "excel_row", "excel_row": "11"},
             },
             {
                 KTP_FILENAME_COL: "extra.docx",
-                KTP_FRAGMENT_COL: {"type": "docx_row", "docx_row": 7},
+                KTP_FRAGMENT_COL: {"type": "docx_row", "docx_row": "7"},
             },
         ],
         empty.to_json_key(): [],
@@ -527,6 +527,24 @@ def test_equal_source_sets_keep_first_pilot_draw_and_exclude_empty_keys() -> Non
         ).fetchall() == [("Ada", "Empty"), ("Ada", "Later")]
     finally:
         conn.close()
+
+
+def test_equal_source_sets_keep_earlier_namekey_when_innerdict_draws_tie() -> None:
+    first = _name("Gaoquan ", "Shi")
+    later = _name("Gaoquan", "Shi")
+    outer = OuterDict.from_name_keys([first, later])
+    for namekey in (first, later):
+        outer.add_inner(namekey, _inner({
+            KTP_FILENAME_COL: "2016_HCR.xlsx",
+            KTP_FRAGMENT_TYPE_COL: "excel_row",
+            KTP_FRAGMENT_COL: "494",
+            DRAW_LABEL: "120",
+        }))
+
+    active, excluded = step10._exclude_later_equal_source_sets(outer, lambda _message: None)
+
+    assert list(active.keys()) == [first.to_json_key()]
+    assert list(excluded.keys()) == [later.to_json_key()]
 
 
 def _create_relation(

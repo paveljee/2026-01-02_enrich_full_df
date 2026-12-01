@@ -12,9 +12,11 @@ from .outerdict import (
     OuterDict,
 )
 from .sourcekey import (
+    CompositeRegisteredResource,
     Fragment,
     FragmentType,
     RegisteredResource,
+    RegisteredResourceBase,
     ResourceGroup,
     SourceKey,
 )
@@ -26,7 +28,9 @@ __all__ = [
     "OuterDict",
     "ResourceGroup",
     "FragmentType",
+    "RegisteredResourceBase",
     "RegisteredResource",
+    "CompositeRegisteredResource",
     "Fragment",
     "SourceKey",
     "HttpRequestLogRecord",

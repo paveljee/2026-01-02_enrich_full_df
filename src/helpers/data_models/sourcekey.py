@@ -1,4 +1,7 @@
 import hashlib
+import json
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -6,7 +9,7 @@ from urllib.parse import unquote, urlparse
 
 import pandas as pd
 import requests
-from pydantic import AnyUrl, BaseModel, Field, field_validator, model_validator
+from pydantic import AnyUrl, BaseModel, Field, InstanceOf, field_validator, model_validator
 from pydantic_core import core_schema
 
 from ..files import file_hash
@@ -58,7 +61,21 @@ class FragmentType(str, Enum):
     DOCX_ROW = "docx_row"
 
 
-class RegisteredResource(BaseModel):
+class RegisteredResourceBase(BaseModel, ABC):
+    """Common abstraction for atomic and composite registered resources."""
+
+    group: ResourceGroup = Field(..., description="Provenance group this resource belongs to")
+    fragment_type: FragmentType = Field(
+        ..., description="Type of fragments contained in this resource")
+    description: str | None = Field(None, description="Optional human-readable description")
+
+    @abstractmethod
+    def iter_files(self) -> Iterator["RegisteredResource"]:
+        """Iterate over the constituent registered files in order."""
+        ...
+
+
+class RegisteredResource(RegisteredResourceBase):
     """Represents a registered file or resource with integrity verification.
     
     Implements __fspath__ protocol, allowing it to be used directly with pathlib.Path(),
@@ -67,10 +84,6 @@ class RegisteredResource(BaseModel):
     
     name: str = Field(..., description="Resource name, e.g., 'somefile.docx'")
     hash: str = Field(..., description="SHA256 hash of file contents for integrity verification")
-    group: ResourceGroup = Field(..., description="Provenance group this resource belongs to")
-    fragment_type: FragmentType = Field(
-        ..., description="Type of fragments contained in this resource")
-    description: str | None = Field(None, description="Optional human-readable description")
     url: AnyUrl | None = Field(
         None, description="URL to resource (file:/// for local paths, https:// for remote)")
     verify_hash_on_init: bool = Field(
@@ -206,6 +219,31 @@ class RegisteredResource(BaseModel):
         
         return path_str
 
+    def iter_files(self) -> Iterator["RegisteredResource"]:
+        """Iterate over this registered file."""
+        yield self
+
+
+class CompositeRegisteredResource(RegisteredResourceBase):
+    """An ordered composition of existing registered resources.
+
+    The group and fragment type describe the composition itself.
+    File-specific properties and integrity verification belong to its members.
+    Existing members are trusted without rehashing on construction.
+    """
+
+    resources: list[InstanceOf[RegisteredResource]] = Field(
+        ..., description="Ordered list of existing registered resources")
+
+    @property
+    def name(self) -> str:
+        """The same JSON-list filename string used by SciSciNet InnerDicts."""
+        return json.dumps([resource.name for resource in self.resources])
+
+    def iter_files(self) -> Iterator[RegisteredResource]:
+        """Iterate over constituent registered files in order."""
+        yield from self.resources
+
 
 class Fragment(str):
     type: FragmentType | None = None  # programmatically set later
@@ -240,8 +278,8 @@ class SourceKey(BaseModel):
     allowing access to the fragment type via source_key.fragment.type
     """
     
-    resource: RegisteredResource = Field(
-        ..., description="The registered resource containing this data")
+    resource: RegisteredResource | CompositeRegisteredResource = Field(
+        ..., description="The registered resource or resources containing this data")
     fragment: Fragment = Field(
         ..., description="The fragment identifier value (e.g., row number, author ID)")
     
@@ -254,7 +292,9 @@ class SourceKey(BaseModel):
         return f"{self.resource.name}#{self.resource.fragment_type.value}:{self.fragment}"
     
     @classmethod
-    def from_string_key(cls, key: str, resource: RegisteredResource) -> "SourceKey":
+    def from_string_key(
+        cls, key: str, resource: RegisteredResource | CompositeRegisteredResource,
+    ) -> "SourceKey":
         """Parse a string key back into a SourceKey (requires resource context).
         
         Format: "filename#fragment_type:fragment_id"

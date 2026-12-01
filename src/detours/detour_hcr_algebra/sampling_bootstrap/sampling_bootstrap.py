@@ -21,6 +21,7 @@ from src.detours.detour_hcr_algebra.shared import markdown_table
 from src.helpers.schema import POPULATION_ECON_VIEW, POPULATION_TABLE, SAMPLES_TABLE
 from src.helpers.vars import (
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     HCR_CATEGORY_COL,
     KTP_ECONOMIES_INCOME_GROUP_COL,
     KTP_FILENAME_COL,
@@ -38,7 +39,6 @@ from src.helpers.vars import (
 REPS, BATCH, SEED = 20_000, 1_000, 20261112
 SD_CHECK_MIN_RANDOM_COUNT, SD_CHECK_RTOL = 5, 0.05
 MISSING_VALUE = "<missing>"
-PILOT_DRAW_PREFIX = "pilot."
 
 
 def format_number(
@@ -102,7 +102,7 @@ def main() -> None:
     population_size = len(rows)
     stored_indices = np.array([index for index, _ in sampled], dtype=np.int32)
     pilots = np.array(
-        [index for index, draw in sampled if str(draw).startswith(PILOT_DRAW_PREFIX)],
+        [index for index, draw in sampled if str(draw).startswith(DRAW_PILOT_PREFIX)],
         dtype=np.int32,
     )
     assert population_size == 59_665 and [row[0] for row in rows] == list(range(population_size))

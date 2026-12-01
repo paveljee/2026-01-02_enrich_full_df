@@ -283,10 +283,10 @@ class RunOutcomeResponseRecord(ResponseRecord):
         else:
             if source_key is None:
                 raise ValueError(Locale.RUN_OUTCOME_SOURCE_KEY_MISSING)
-            filename, line_count = source_key_from_header_value(source_key)
-            if line_count != rollout.line_count:
+            filename, _ = source_key_from_header_value(source_key)
+            expected_source_key = source_key_header_value(filename, rollout.line_count)
+            if source_key != expected_source_key:
                 raise ValueError(Locale.RUN_OUTCOME_SOURCE_KEY_LINE_COUNT_INVALID)
-            expected_source_key = source_key_header_value(filename, line_count)
         received_at_unix_usec = self.received_at_unix_usec
         ready_to_respond_at_unix_usec = self.ready_to_respond_at_unix_usec
         if (

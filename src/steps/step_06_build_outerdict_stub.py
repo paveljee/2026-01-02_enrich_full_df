@@ -6,8 +6,15 @@ import duckdb
 import pandas as pd
 
 from ..helpers.context import PipelineContext, StepResult
-from ..helpers.data_models import NameKey, OuterDict
+from ..helpers.data_models import OuterDict
 from ..helpers.duckdb_utils import register_frame
+from ..helpers.outerdict_utils import (
+    archived_outerdict_message,
+    excluded_name_condition_sql,
+    more_excluded_message,
+    ordered_sample_name_keys,
+    outerdict_keys_message,
+)
 from ..helpers.schema import (
     OUTERDICT_EXCLUDED_NAME_VIEW,
     OUTERDICT_EXCLUDED_STUB_TABLE,
@@ -17,6 +24,7 @@ from ..helpers.schema import (
 )
 from ..helpers.vars import (
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
@@ -26,13 +34,6 @@ from ..helpers.vars import (
     STEP_BUILD_OUTERDICT,
     STEP_BUILD_OUTERDICT_EXCLUDED_LOG_MAX_ROWS,
 )
-from .shared import archived_outerdict_message, more_excluded_message, outerdict_keys_message
-
-def excluded_name_condition_sql(first_name_expr: str, last_name_expr: str) -> str:
-    return f"""{first_name_expr} IS NULL
-    OR {last_name_expr} IS NULL
-    OR {first_name_expr} = ''
-    OR {last_name_expr} = ''"""
 
 
 def run(context: PipelineContext) -> StepResult:
@@ -69,13 +70,13 @@ def run(context: PipelineContext) -> StepResult:
         )}
         ORDER BY
             CASE
-                WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
+                WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), '{DRAW_PILOT_PREFIX}') THEN 0
                 WHEN TRY_CAST("{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
                 ELSE 2
             END,
             COALESCE(
                 CASE
-                    WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), 'pilot.')
+                    WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), '{DRAW_PILOT_PREFIX}')
                         THEN TRY_CAST(split_part(CAST("{DRAW_LABEL}" AS VARCHAR), '.', 2) AS BIGINT)
                     WHEN TRY_CAST("{DRAW_LABEL}" AS BIGINT) IS NOT NULL
                         THEN CAST("{DRAW_LABEL}" AS BIGINT)
@@ -172,20 +173,7 @@ def run(context: PipelineContext) -> StepResult:
             )
         )
 
-    names_df = conn.execute(
-        f"""
-        SELECT DISTINCT "{KTP_FIRST_NAME_COL}", "{KTP_LAST_NAME_COL}"
-        FROM {SAMPLES_WITH_NAMES_VIEW}
-        """
-    ).df()
-    names_df = names_df.dropna(subset=[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL])
-    names_df = names_df[(names_df[KTP_FIRST_NAME_COL] != "") & (names_df[KTP_LAST_NAME_COL] != "")]
-    name_keys = [
-        NameKey(first_name=first, last_name=last)
-        for first, last in names_df[[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL]].itertuples(
-            index=False, name=None
-        )
-    ]
+    name_keys = ordered_sample_name_keys(conn)
     outer_dict = OuterDict.from_name_keys(name_keys)
     context.outer_dict = outer_dict
     outer_dict_excluded = OuterDict(

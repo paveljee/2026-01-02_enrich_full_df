@@ -74,6 +74,9 @@ a substitute for current user instructions.
 - Make surgical edits within the requested scope. Reuse existing production
   helpers and local step logic rather than inventing abstractions or making
   unrelated refactors. Preserve established data flow and serialization.
+  In InnerDict producers, populate `ktp.first_name` and `ktp.last_name` from
+  the enclosing NameKey; retain matched-row name evidence in match payloads,
+  not in these identity fields.
   In analysis scripts, import existing table/column identifiers from
   `src.helpers.schema` and `src.helpers.vars` instead of repeating literals;
   audit quoted identifiers after editing. Use `python -m` for repository

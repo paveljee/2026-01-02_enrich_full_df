@@ -21,9 +21,8 @@ from ..helpers.vars import (
     ENGLISH_HICS,
     EU_COUNTRIES,
     GREATER_CHINA,
-    HCR_CATEGORY_COL,
+    HCR_EXCLUDED_COLUMNS,
     HCR_XLSX_AFFILIATIONS_COLS,
-    HCR_XLSX_NAME_COLS,
     KTP_COUNTRY_ALIASES,
     KTP_ECONOMIES_COL,
     KTP_ECONOMIES_INCOME_GROUP_COL,
@@ -174,11 +173,10 @@ def run(context: PipelineContext) -> StepResult:
     conn.execute("CREATE OR REPLACE TABLE income_map AS SELECT * FROM income_map_frame")
     conn.execute("DROP TABLE IF EXISTS income_map_frame")
 
-    aff_cols = [
-        row[0]
-        for row in conn.execute(f"DESCRIBE {POPULATION_TABLE}").fetchall()
-        if "affiliation" in row[0].lower()
+    population_columns = [
+        row[0] for row in conn.execute(f"DESCRIBE {POPULATION_TABLE}").fetchall()
     ]
+    aff_cols = [col for col in population_columns if "affiliation" in col.lower()]
     primary_default = _infer_affiliation_columns(aff_cols, "primary")
     secondary_default = _infer_affiliation_columns(aff_cols, "secondary")
     primary_map = _normalize_affiliation_map(HCR_XLSX_AFFILIATIONS_COLS, index=0)
@@ -306,17 +304,26 @@ def run(context: PipelineContext) -> StepResult:
             a."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}"
         """
     )
+    excluded_population_columns = HCR_EXCLUDED_COLUMNS(population_columns)
+    excluded_sql = ", ".join(
+        f'"{col}"' for col in population_columns if col in excluded_population_columns
+    )
+
     conn.execute(
         f"""
         CREATE OR REPLACE VIEW {POPULATION_ECON_VIEW} AS
         SELECT
-            p.*,
-            n.*,
+            p."{KTP_POPULATION_INDEX_COL}",
+            p."{KTP_HCR_FILENAME_COL}",
+            p."{KTP_HCR_ROW_NUMBER_COL}",
+            n."{KTP_FIRST_NAME_COL}",
+            n."{KTP_LAST_NAME_COL}",
+            p.* EXCLUDE ({excluded_sql}),
+            e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
+            e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
             e."{KTP_ECONOMIES_COL}",
             e."{KTP_ECONOMIES_INCOME_GROUP_COL}",
             e."{KTP_ECONOMY_MATCH_COL}",
-            e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
-            e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
             e."{KTP_PRIORITY_COL}",
             e."{KTP_PRIORITY_GROUP_COL}"
         FROM {POPULATION_TABLE} p
@@ -327,68 +334,7 @@ def run(context: PipelineContext) -> StepResult:
         """
     )
 
-    view_columns = [
-        row[0]
-        for row in conn.execute(f"DESCRIBE {POPULATION_ECON_VIEW}").fetchall()
-        if "unnamed" not in row[0].lower()
-        and row[0] != f"{KTP_POPULATION_INDEX_COL}_1"
-    ]
-    hcr_cols = [col for col in view_columns if col.startswith("hcr.")]
-    explicit_name_cols: set[str] = set()
-    for _, (first_col, last_col) in HCR_XLSX_NAME_COLS.items():
-        explicit_name_cols.update({first_col, last_col})
-    if not explicit_name_cols:
-        inferred_name_cols = {
-            col
-            for col in hcr_cols
-            if ("first" in col.lower() and "name" in col.lower())
-            or ("last" in col.lower() and "name" in col.lower())
-            or "firstname" in col.lower()
-            or "lastname" in col.lower()
-            or "familyname" in col.lower()
-        }
-        explicit_name_cols = inferred_name_cols
-    hcr_cols = [
-        col
-        for col in hcr_cols
-        if col not in explicit_name_cols and "unnamed" not in col.lower()
-    ]
-    ordered_hcr = []
-    for col in (KTP_HCR_FILENAME_COL, KTP_HCR_ROW_NUMBER_COL, HCR_CATEGORY_COL):
-        if col in hcr_cols:
-            ordered_hcr.append(col)
-    ordered_hcr += [col for col in hcr_cols if col not in ordered_hcr]
-    ordered_cols = (
-        [
-            KTP_POPULATION_INDEX_COL,
-            KTP_HCR_FILENAME_COL,
-            KTP_HCR_ROW_NUMBER_COL,
-            KTP_FIRST_NAME_COL,
-            KTP_LAST_NAME_COL,
-            HCR_CATEGORY_COL,
-        ]
-        + [
-            col for col in ordered_hcr
-            if col not in {KTP_HCR_FILENAME_COL, KTP_HCR_ROW_NUMBER_COL, HCR_CATEGORY_COL}
-        ]
-        + [
-            KTP_HCR_PRIMARY_AFFILIATIONS_COL,
-            KTP_HCR_SECONDARY_AFFILIATIONS_COL,
-            KTP_ECONOMIES_COL,
-            KTP_ECONOMIES_INCOME_GROUP_COL,
-            KTP_ECONOMY_MATCH_COL,
-            KTP_PRIORITY_COL,
-            KTP_PRIORITY_GROUP_COL,
-        ]
-    )
-    extra_cols = [
-        col
-        for col in view_columns
-        if not col.startswith("hcr.") and col not in ordered_cols
-    ]
-    ordered_cols += extra_cols
-    select_cols = ", ".join([f'"{col}"' for col in ordered_cols if col in view_columns])
-    merged_df = conn.execute(f"SELECT {select_cols} FROM {POPULATION_ECON_VIEW}").df()
+    merged_df = conn.execute(f"SELECT * FROM {POPULATION_ECON_VIEW}").df()
 
     return StepResult(
         step_id=STEP_ADD_ECONOMY_PRIORITY,

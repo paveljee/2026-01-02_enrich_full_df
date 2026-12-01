@@ -21,8 +21,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_
 from src.detours.detour_ai_augment.protected.src.backend.helpers.locale import Locale
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     AI_AUGMENT_RND_START,
-    DRAW_PILOT_PREFIX,
-    DRAW_SORT_PART,
     EXCLUDED_NAMEKEY,
     EXPECTED_ELIGIBLE_RESEARCHERS,
     EXPECTED_GROUND_TRUTH_RESEARCHERS,
@@ -46,6 +44,7 @@ from src.detours.detour_ai_augment.protected.src.shared import pydantic_diagnost
 from src.helpers.architecture import FrozenStrictModel, implements
 from src.helpers.data_models import InnerDict, MatchingProcedure, NameKey
 from src.helpers.duckdb_utils import duckdb_quote_identifier
+from src.helpers.outerdict_utils import ordered_sample_name_keys
 from src.helpers.procedures import (
     DocxMatchProcedure,
     ParquetMatchProcedure,
@@ -173,30 +172,6 @@ def _innerdict_json_rows(
     return tuple(rows)
 
 
-def _draw_sort_key(
-    value: str,
-) -> tuple[int, tuple[tuple[int, int | str], ...], str]:
-    raw = value.strip()
-    normalized = raw.casefold()
-    if normalized.startswith(DRAW_PILOT_PREFIX):
-        group = 0
-        sortable = normalized.removeprefix(DRAW_PILOT_PREFIX)
-    elif raw.isdecimal():
-        group = 1
-        sortable = normalized
-    elif raw:
-        group = 2
-        sortable = normalized
-    else:
-        group = 3
-        sortable = normalized
-    tokens = tuple(
-        (0, int(part)) if part.isdecimal() else (1, part)
-        for part in DRAW_SORT_PART.findall(sortable)
-    )
-    return (group, tokens, normalized)
-
-
 def _source_innerdicts_by_namekey(
     conn: duckdb.DuckDBPyConnection,
     *,
@@ -257,11 +232,9 @@ def _namekeys_and_draws(
                     draw_text = str(draw_number).strip()
                     if draw_text:
                         namekey_draws.add(draw_text)
+    # Eligibility checks use membership only; output order comes from sampled NameKeys.
     return {
-        namekey: (
-            name_key,
-            tuple(sorted(draws_by_namekey[namekey], key=_draw_sort_key)),
-        )
+        namekey: (name_key, tuple(draws_by_namekey[namekey]))
         for namekey, name_key in names_by_namekey.items()
     }
 
@@ -292,6 +265,10 @@ def _derive_ai_augment_singular_outerdicts(
         ssn_innerdicts,
         docx_innerdicts,
     )
+    sampled_namekeys = (name_key.to_json_key() for name_key in ordered_sample_name_keys(conn))
+    ordered_namekeys = [key for key in sampled_namekeys if key in researchers_by_namekey]
+    if len(ordered_namekeys) != len(researchers_by_namekey):
+        raise ValueError("Source InnerDict NameKeys absent from sampled draws")
     rnd_values = list(
         range(
             AI_AUGMENT_RND_START,
@@ -369,7 +346,8 @@ def _derive_ai_augment_singular_outerdicts(
         raise ValueError(Locale.CARD_PARTITION_NAMEKEYS_MISMATCH)
 
     singular_outerdicts: list[AiAugmentSingularOuterDict] = []
-    for namekey, (name_key, draws) in researchers_by_namekey.items():
+    for namekey in ordered_namekeys:
+        name_key, draws = researchers_by_namekey[namekey]
         ineligibility_category: AiAugmentIneligibilityCategory | None = None
         if namekey in ground_truth:
             cohort = AiAugmentCohort.GROUND_TRUTH
@@ -419,14 +397,6 @@ def _derive_ai_augment_singular_outerdicts(
             )
         )
 
-    singular_outerdicts.sort(
-        key=lambda singular_outerdict: (
-            tuple(_draw_sort_key(draw) for draw in singular_outerdict.draw_numbers),
-            singular_outerdict.namekey.first_name.casefold(),
-            singular_outerdict.namekey.last_name.casefold(),
-            singular_outerdict.namekey.to_json_key(),
-        )
-    )
     cohort_counts = Counter(
         singular_outerdict.ai_augment_cohort
         for singular_outerdict in singular_outerdicts

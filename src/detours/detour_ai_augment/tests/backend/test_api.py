@@ -2013,7 +2013,7 @@ def create_operator_capture_source_database(
     xlsx_row = {
         KTP_NAMEKEY_COL: TEST_NAMEKEY,
         KTP_FILENAME_COL: "operator-capture.xlsx",
-        KTP_FRAGMENT_COL: 148,
+        KTP_FRAGMENT_COL: "148",
         KTP_FRAGMENT_TYPE_COL: "csv_row",
         DRAW_LABEL: "146",
         KTP_FIRST_NAME_COL: "A.",
@@ -2022,7 +2022,7 @@ def create_operator_capture_source_database(
     docx_row = {
         KTP_NAMEKEY_COL: TEST_NAMEKEY,
         KTP_FILENAME_COL: "operator-capture.docx",
-        KTP_FRAGMENT_COL: 1,
+        KTP_FRAGMENT_COL: "1",
         KTP_FRAGMENT_TYPE_COL: "docx_table",
         DRAW_LABEL: "146",
         **ground_truth,
@@ -2503,7 +2503,7 @@ def test_private_metadata_headers_are_canonical_structured_fields() -> None:
     )
     assert source_key_from_header_value(source_key_header) == (
         "rollout-2xxxx.jsonl",
-        82,
+        "82",
     )
 
 
@@ -6679,7 +6679,7 @@ def test_repeated_researcher_rows_materialize_as_distinct_innerdicts() -> None:
             values.update({
                 KTP_NAMEKEY_COL: TEST_NAMEKEY,
                 KTP_FILENAME_COL: TEST_ROLLOUT_FILENAME,
-                KTP_FRAGMENT_COL: fragment,
+                KTP_FRAGMENT_COL: str(fragment),
                 KTP_FRAGMENT_TYPE_COL: ROLLOUT_LINE_FRAGMENT_TYPE,
                 DRAW_LABEL: TEST_DRAW_NUMBER,
                 KTP_FIRST_NAME_COL: "A.",
@@ -6702,7 +6702,7 @@ def test_repeated_researcher_rows_materialize_as_distinct_innerdicts() -> None:
         assert innerdicts_row is not None
         innerdicts_text = innerdicts_row[0]
         innerdicts = tuple(json.loads(line) for line in innerdicts_text.splitlines())
-        assert [row[KTP_FRAGMENT_COL] for row in innerdicts] == [100, 101]
+        assert [row[KTP_FRAGMENT_COL] for row in innerdicts] == ["100", "101"]
         assert all(
             set(row) == {
                 column for column, _data_type in CODEX_OUTPUT_SCHEMA

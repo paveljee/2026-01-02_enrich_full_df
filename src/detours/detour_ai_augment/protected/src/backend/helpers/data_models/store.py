@@ -206,9 +206,10 @@ from src.helpers.data_models.http_request_log import (
     HttpRequestLogRecord,
     redact_http_request_log_query,
 )
-from src.helpers.duckdb_utils import duckdb_quote_identifier, materialize_innerdicts_from_rows_table
+from src.helpers.duckdb_utils import duckdb_quote_identifier
 from src.helpers.jsonlines import loads_jsonlines
 from src.helpers.name_matching import normalized_tokens_sql
+from src.helpers.outerdict_utils import materialize_innerdicts_from_rows_table
 from src.helpers.vars import (
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,
@@ -1919,7 +1920,7 @@ class AiAugmentBackendStore(FrozenStrictModel):
         return commit
 
     @staticmethod
-    def _parse_source_key_header(value: object) -> tuple[str, int]:
+    def _parse_source_key_header(value: object) -> tuple[str, str]:
         try:
             return source_key_from_header_value(value)
         except ValueError as exc:
@@ -2044,7 +2045,7 @@ class AiAugmentBackendStore(FrozenStrictModel):
                 message=Locale.REPLAY_COMMIT_NAME_KEY_INVALID,
                 detail=Locale.REPLAY_COMMIT_INIT_NAMEKEY_DETAIL,
             ))
-        _, source_line_count = self._parse_source_key_header(
+        source_filename, _ = self._parse_source_key_header(
             record.request_headers.get(SOURCE_KEY_HEADER)
         )
         rollout = body.codex_session_record.codex_rollout_record
@@ -2053,7 +2054,9 @@ class AiAugmentBackendStore(FrozenStrictModel):
                 message=Locale.REPLAY_COMMIT_SOURCE_KEY_INVALID,
                 detail=Locale.REPLAY_COMMIT_ROLLOUT_MISSING_DETAIL,
             ))
-        if source_line_count != rollout.line_count:
+        if record.request_headers.get(SOURCE_KEY_HEADER) != source_key_header_value(
+            source_filename, rollout.line_count
+        ):
             raise _ReplayCommitInvalidError(Locale.REPLAY_DETAIL_TEMPLATE.format(
                 message=Locale.REPLAY_COMMIT_SOURCE_KEY_INVALID,
                 detail=Locale.REPLAY_COMMIT_SOURCE_LINE_COUNT_DETAIL,

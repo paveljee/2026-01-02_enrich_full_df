@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from itertools import product
+
+import duckdb
+import pytest
+
+from src.helpers.outerdict_utils import DRAW_COMPARATOR, draw_order_sql
+from src.helpers.vars import VALID_DRAW_NUMBER_PATTERN
+
+
+def _bun_json(script: str) -> object:
+    result = subprocess.run(
+        ["bun", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+def test_bun_comparator_matches_duckdb_draw_order_and_errors() -> None:
+    cases = [
+        ["10", "pilot.10", "2", "pilot.2"],
+        ["2", "02", "pilot.2", "pilot.02"],
+        [
+            "pilot.9007199254740993",
+            "pilot.9007199254740992",
+            "9223372036854775807",
+            "9007199254740993",
+        ],
+        ["1, pilot.2", "pilot.10", "2, pilot.1"],
+        ["pilot.2, 1", "1, pilot.2", "pilot.10"],
+    ]
+    invalid = [
+        "",
+        "pilot.",
+        "bad",
+        " bad ",
+        " pilot.2 ",
+        "2 ",
+        "0x10",
+        "pilot.0b10",
+        "-1",
+        "pilot.-1",
+        "1,pilot.2",
+        "1,  pilot.2",
+        "1, ",
+        "9223372036854775808",
+    ]
+    script = (
+        "const source = "
+        + json.dumps(DRAW_COMPARATOR)
+        + ";\n"
+        + "const cases = "
+        + json.dumps(cases)
+        + ";\nconst invalid = "
+        + json.dumps(invalid)
+        + ";\n"
+        + """
+        new Bun.Transpiler({loader: "js", target: "browser"}).transformSync(source);
+        const compare = (0, eval)("(" + source + ")");
+        const ordered = cases.map(values => [...values].sort(compare));
+        const errors = invalid.map(value => {
+            try {
+                compare(value, "1");
+                return null;
+            } catch (error) {
+                return error.message;
+            }
+        });
+        console.log(JSON.stringify({ordered, errors}));
+        """
+    )
+    bun_result = _bun_json(script)
+    assert isinstance(bun_result, dict)
+
+    order = ", ".join(draw_order_sql("draw"))
+    sql_ordered: list[list[str]] = []
+    sql_errors: list[str] = []
+    with duckdb.connect(":memory:") as conn:
+        for values in cases:
+            if all(", " not in value for value in values):
+                placeholders = ", ".join("(?)" for _ in values)
+                rows = conn.execute(
+                    f"SELECT draw FROM (VALUES {placeholders}) AS draws(draw) ORDER BY {order}",
+                    values,
+                ).fetchall()
+                sql_ordered.append([row[0] for row in rows])
+                continue
+
+            def sql_draw_keys(value: str) -> tuple[tuple[object, ...], ...]:
+                draws = value.split(", ")
+                placeholders = ", ".join("(?)" for _ in draws)
+                rows = conn.execute(
+                    f"SELECT {order} FROM (VALUES {placeholders}) AS draws(draw) "
+                    f"ORDER BY {order}",
+                    draws,
+                ).fetchall()
+                return tuple(rows)
+
+            sql_ordered.append(sorted(values, key=sql_draw_keys))
+
+        for value in invalid:
+            with pytest.raises(duckdb.InvalidInputException) as exc_info:
+                conn.execute(
+                    f"SELECT draw FROM (SELECT ? AS draw) ORDER BY {order}",
+                    [value],
+                ).fetchall()
+            sql_errors.append(
+                str(exc_info.value).splitlines()[0].removeprefix("Invalid Input Error: ")
+            )
+
+    assert sql_ordered[0] == ["pilot.2", "pilot.10", "2", "10"]
+    assert bun_result["ordered"] == sql_ordered
+    assert bun_result["errors"] == sql_errors
+
+
+def test_regex_rejected_draws_raise_exact_duckdb_exception() -> None:
+    # Exhaust short strings over representative character classes. For every
+    # string outside the regex, draw_order_sql's CASE takes its error() branch;
+    # the corpus checks DuckDB executes that branch, not just the SQL text.
+    alphabet = ("0", "1", "p", ".", "x", " ", "'")
+    regex_rejected = sorted(
+        {
+            candidate
+            for length in range(4)
+            for chars in product(alphabet, repeat=length)
+            if re.fullmatch(VALID_DRAW_NUMBER_PATTERN, candidate := "".join(chars)) is None
+        }
+        | {
+            "pilot.",
+            "pilot.x",
+            "pilot.1x",
+            " pilot.1",
+            "pilot.1 ",
+            "pilot.1\n",
+            "0x10",
+            "-1",
+            "1.0",
+            "pilot.١",
+            "١",
+        },
+        key=lambda value: (len(value), value),
+    )
+    assert all(re.fullmatch(VALID_DRAW_NUMBER_PATTERN, value) is None for value in regex_rejected)
+    invalid: list[str | None] = [None, *regex_rejected, "9223372036854775808"]
+    script = (
+        "const source = "
+        + json.dumps(DRAW_COMPARATOR)
+        + ";\nconst invalid = "
+        + json.dumps(invalid)
+        + ";\n"
+        + """
+        new Bun.Transpiler({loader: "js", target: "browser"}).transformSync(source);
+        const compare = (0, eval)("(" + source + ")");
+        console.log(JSON.stringify(invalid.map(value => {
+            try {
+                compare(value, "1");
+                return null;
+            } catch (error) {
+                return error.message;
+            }
+        })));
+        """
+    )
+    bun_errors = _bun_json(script)
+    assert isinstance(bun_errors, list)
+    order = ", ".join(draw_order_sql("draw"))
+    with duckdb.connect(":memory:") as conn:
+        for value, bun_error in zip(invalid, bun_errors, strict=True):
+            with pytest.raises(duckdb.InvalidInputException) as exc_info:
+                conn.execute(
+                    f"SELECT draw FROM (SELECT ? AS draw) ORDER BY {order}",
+                    [value],
+                ).fetchall()
+            assert type(exc_info.value) is duckdb.InvalidInputException
+            assert bun_error is not None
+            if value is not None:
+                assert bun_error == f"Invalid draw: {value}"
+                assert str(exc_info.value).endswith(bun_error)

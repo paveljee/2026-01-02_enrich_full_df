@@ -132,7 +132,7 @@ def source_key_header_value(filename: str, line_count: int) -> str:
     )
 
 
-def source_key_from_header_value(value: object) -> tuple[str, int]:
+def source_key_from_header_value(value: object) -> tuple[str, str]:
     if not isinstance(value, str):
         raise ValueError("SourceKey header is missing")
     matched = SOURCE_KEY_PATTERN.fullmatch(value)
@@ -151,7 +151,7 @@ def source_key_from_header_value(value: object) -> tuple[str, int]:
         or value != source_key_header_value(filename, line_count)
     ):
         raise ValueError("SourceKey header is not canonical")
-    return filename, line_count
+    return filename, fragment
 
 
 def require_nonblank_text(value: object, error: Exception) -> str:

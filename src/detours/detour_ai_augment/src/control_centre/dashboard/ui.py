@@ -50,7 +50,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     DASHBOARD_SOCKET_PATH,
     DASHBOARD_SOCKET_PATH_ENV_NAME,
     DOCX_TO_AI_AUGMENT_COLUMNS,
-    DRAW_PILOT_PREFIX,
     DRAW_SORT_PART,
     ETAG_HEADER,
     HTTP_GET_METHOD,
@@ -133,9 +132,11 @@ from src.helpers.cards import (
     render_docx_bytes,
 )
 from src.helpers.data_models import InnerDict, NameKey
+from src.helpers.outerdict_utils import DRAW_COMPARATOR
 from src.helpers.vars import (
     CARD_INTRODUCTION,
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,
     KTP_LAST_NAME_COL,
@@ -2983,7 +2984,7 @@ class _ControlCentrePage:
                 field=GRID_DRAW_FIELD,
                 header=DRAW_LABEL,
                 width=GRID_DRAW_COLUMN_WIDTH,
-                comparator=AgGrid.DRAW_COMPARATOR,
+                comparator=DRAW_COMPARATOR,
             ),
             AgGrid.column(
                 field=GRID_FIRST_NAME_FIELD,
