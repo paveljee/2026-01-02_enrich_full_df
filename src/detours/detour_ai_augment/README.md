@@ -407,6 +407,18 @@ The rollouts can be reviewed with this tool: `src/github.com/simonw/tools/blob/2
 
 Note that the runs were done on a “dirty” virtual machine (i.e., an AIVM instance already provisioned earlier), hence the documented GPT OSS’s behaviour when it detected unrelated files in the working directory.
 
+## Relevant git tags
+
+| Commit date (UTC) | Tag name | Note | Commit hash |
+|---|---|---|---|
+| … | … | … | … |
+| 2026-10-28 | detour-ai-augment-rc1 | AI augmentation detour release candidate (RC) 1: Initially deemed ready for merge. A series of checks was undertaken after. | [54e4a449](https://github.com/paveljee/2026-01-02_enrich_full_df/commit/54e4a44947bc0af1d6423b940f37586df86dd146) |
+| 2026-11-02 | detour-ai-augment-rc2 | After some limited but meaningful changes to the code base and other files relative to RC1, this was deemed ready for production (RC2) and merged. | [3200cf03](https://github.com/paveljee/2026-01-02_enrich_full_df/commit/3200cf03e29f3387bce324ddf34f5d201a3aea9b) |
+| 2026-11-03 | release-batch-9 | First session of production runs using the AI augmentation detour. Outputs were further released to the team for review and qualitative analyses. Runs were limited to a set of previously unreleased, ground-truth-possessing namekeys. Documentation and configuration-only changes but no code base changes relative to RC2. | [6b9b0a2f](https://github.com/paveljee/2026-01-02_enrich_full_df/commit/6b9b0a2f7b5ee5d57162f1c2448e3e9e55e686ee) |
+| 2026-11-19 | release-batch-2026-11-20 | Second session of production runs using the AI augmentation detour. Outputs were released to the team. Only no-ground-truth namekeys were processed here. Documentation and configuration-only changes; no code base changes. | [df36d7af](https://github.com/paveljee/2026-01-02_enrich_full_df/commit/df36d7afc815475218565c8e1dc441bda06edfb7) |
+| 2026-11-26 | release-batch-2026-11-26 | Third session of production runs using the AI augmentation detour. Outputs were released to the team. Only no-ground-truth namekeys were processed here. Documentation and data configuration changes accompanied by a single one-line, low-risk inline configuration change in the Control Centre's async supervisor of managed Backend instances. | [2af049a0](https://github.com/paveljee/2026-01-02_enrich_full_df/commit/2af049a04ba54b903ceec4c4d170396b5ac4d2dd) |
+
+
 ## Production runs
 ### 2026-11-02
 
