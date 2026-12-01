@@ -310,6 +310,44 @@ print(f"Produced diff and rendered with diff2html-cli to {str(out)!r}")
 """
 cwd = "."
 
+[tool.pixi.tasks.ox-authors]
+cmd = """
+bash -c '
+  set -e
+  NAMEKEY="$1"
+  test -n "$NAMEKEY" || {
+    echo "ERROR: namekey argument is required" >&2
+    exit 1
+  }
+  export KTP_NAMEKEY_JSON="$NAMEKEY"
+  pixi run -q -e detour-ai-augment python - <<PY
+from os import environ
+from pathlib import Path
+
+from src.helpers.data_models import NameKey, redact_http_request_log_query
+from src.detours.detour_ai_augment.protected.src.backend.server import configure_runtime
+from src.helpers.openalex import (
+    _api_key_from_env,
+    openalex_author_search_query,
+    request_openalex_author_search_record,
+)
+
+namekey = NameKey.from_json_key(environ["KTP_NAMEKEY_JSON"])
+blueprint = configure_runtime(Path("config_ai_augment.json")).blueprint_for_namekey(namekey)
+query = openalex_author_search_query(
+    first_name=str(blueprint.namekey.first_name or ""),
+    last_name=str(blueprint.namekey.last_name or ""),
+    api_key=_api_key_from_env(Path(".env")),
+)
+record = request_openalex_author_search_record(
+    query=query, redacted_query=redact_http_request_log_query(query),
+)
+print(record.model_dump_json(ensure_ascii=True))
+PY
+' --
+"""
+cwd = "."
+
 # ===============================
 # Default: Tasks for actual tests
 # ===============================
