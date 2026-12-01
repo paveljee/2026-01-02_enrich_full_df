@@ -300,7 +300,8 @@ def test_partition_rows_sort_sciscinet_by_count_then_xlsx_tie_break() -> None:
         for name_key, inner_dicts in selected
     }
 
-    df = step10._partition_rows_df(selected, state_by_source_key=states, subset_mode=2)
+    with duckdb.connect(":memory:") as conn:
+        df = step10._partition_rows_df(conn, selected, state_by_source_key=states, subset_mode=2)
 
     assert df[KTP_LAST_NAME_COL].tolist() == ["Zero", "Two", "TwoXlsx"]
     assert df[KTP_PARTITION_FLAG_SSN_COUNT_COL].tolist() == [0, 2, 2]
@@ -309,6 +310,27 @@ def test_partition_rows_sort_sciscinet_by_count_then_xlsx_tie_break() -> None:
         KTP_PARTITION_SSN_VALUE,
         KTP_PARTITION_SSN_VALUE,
     ]
+
+
+def test_partition_rows_use_sql_draw_order_not_input_order() -> None:
+    selected: list[tuple[NameKey, tuple[InnerDict, ...]]] = [
+        (_name("Ada", str(draw)), (_xlsx_inner(draw=draw), _docx_inner(), _sciscinet_inner()))
+        for draw in ("10", "pilot.10", 2, None, "pilot.2")
+    ]
+    states = {
+        name_key.to_json_key(): step10._evaluate_card_partition_state(
+            name_key,
+            inner_dicts,
+            sciscinet_filenames={"author_details.parquet"},
+            docx_filenames={"manual.docx"},
+        )
+        for name_key, inner_dicts in selected
+    }
+
+    with duckdb.connect(":memory:") as conn:
+        df = step10._partition_rows_df(conn, selected, state_by_source_key=states, subset_mode=0)
+
+    assert df[DRAW_LABEL].tolist() == ["pilot.2", "pilot.10", 2, "10", None]
 
 
 def test_mode0_partition_rows_include_manual_review_and_subset1_entries() -> None:
@@ -331,7 +353,8 @@ def test_mode0_partition_rows_include_manual_review_and_subset1_entries() -> Non
         for name_key, inner_dicts in selected
     }
 
-    df = step10._partition_rows_df(selected, state_by_source_key=states, subset_mode=0)
+    with duckdb.connect(":memory:") as conn:
+        df = step10._partition_rows_df(conn, selected, state_by_source_key=states, subset_mode=0)
 
     assert df[KTP_LAST_NAME_COL].tolist() == ["ReviewXlsx", "Complete"]
     assert df[KTP_PARTITION_COL].tolist() == [

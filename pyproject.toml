@@ -334,7 +334,7 @@ else:
             name_key,
             InnerDict.from_mapping(
                 {
-                    KTP_FRAGMENT_COL: row[KTP_DOCX_ROW_NUMBER_COL],
+                    KTP_FRAGMENT_COL: str(row[KTP_DOCX_ROW_NUMBER_COL]),
                     KTP_FRAGMENT_TYPE_COL: resource.fragment_type.value,
                     **row,
                 },
@@ -404,11 +404,9 @@ import duckdb
 
 from src.helpers.config import PipelineConfig
 from src.helpers.data_models import FragmentType, ResourceGroup
-from src.helpers.duckdb_utils import (
-    append_innerdicts_from_jsonlines_table,
-    duckdb_quote_identifier,
-)
+from src.helpers.duckdb_utils import duckdb_quote_identifier
 from src.helpers.init_pipeline import _load_outerdict_stub
+from src.helpers.outerdict_utils import append_innerdicts_from_jsonlines_table
 from src.helpers.procedures import DocxMatchProcedure, ParquetMatchProcedure, XlsxMatchProcedure
 from src.helpers.schema import (
     CARD_PARTITION_REVIEW_ROWS_TABLE,
@@ -1029,6 +1027,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
+import duckdb
+
 OPEN_TEXT = {"mode": "r", "encoding": "utf-8"}
 OPEN_CSV = {**OPEN_TEXT, "newline": ""}
 CONFIG_FILES_KEY = "files_config"
@@ -1125,6 +1125,7 @@ TEXT = SimpleNamespace(
 # The globals import calls gettempdir(); bypass its write-based directory probe.
 tempfile.tempdir = os.environ.get("TMPDIR") or "/tmp"
 from src.detours.detour_ai_augment.protected.src.backend.helpers import vars as v
+from src.helpers.outerdict_utils import draw_order_sql
 from src.helpers.vars import (
     CARD_BUILD_SUBSET_DESCRIPTIONS,
     DRAW_LABEL,
@@ -1196,7 +1197,7 @@ def cards(directory):
         draws = {line.removeprefix(CARD_DRAW_PREFIX).strip() for line in lines if line.startswith(CARD_DRAW_PREFIX)}
         if not draws:
             raise ValueError(TEXT.CARD_DRAWS.format(path=path))
-        draws_by_key[key] = tuple(sorted(draws))
+        draws_by_key[key] = tuple(draws)
         lines[dates[0]] = IGNORED_REPORT_DATE
         result[key] = tuple(lines)
     return result, draws_by_key
@@ -1334,7 +1335,17 @@ affected = changed_cards | changes.keys()
 print(TEXT.AFFECTED.format(total=len(affected), cards=len(changed_cards), rows=len(changes)))
 if not affected:
     print(TEXT.EMPTY_MOVES)
-for key in sorted(affected, key=lambda key: (int(before[key][DRAW_LABEL]), key)):
+ordered_affected = []
+if affected:
+    draw_order = ", ".join(draw_order_sql("item.draw"))
+    with duckdb.connect(":memory:") as sort_conn:
+        ordered_affected = [
+            key for (key,) in sort_conn.execute(
+                f"SELECT item.key FROM UNNEST(?) AS rows(item) ORDER BY {draw_order}, item.key",
+                [[{"key": key, "draw": before[key][DRAW_LABEL]} for key in affected]],
+            ).fetchall()
+        ]
+for key in ordered_affected:
     old, new = before[key], after[key]
     first_name, last_name = old[KTP_FIRST_NAME_COL], old[KTP_LAST_NAME_COL]
     draw = old[DRAW_LABEL]

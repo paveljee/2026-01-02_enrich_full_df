@@ -4,15 +4,25 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import unquote, urlparse
 
 import pandas as pd
 import requests
-from pydantic import AnyUrl, BaseModel, Field, InstanceOf, field_validator, model_validator
+from pydantic import (
+    AnyUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    InstanceOf,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import core_schema
 
 from ..files import file_hash
+from ..vars import KTP_FILENAME_COL, KTP_FRAGMENT_COL
 
 
 class ResourceGroup(str, Enum):
@@ -59,6 +69,9 @@ class FragmentType(str, Enum):
     CSV_ROW = "csv_row"
     PARQUET_ROW = "parquet_row"
     DOCX_ROW = "docx_row"
+
+
+_JSON_FRAGMENT_TYPE_KEY = "type"
 
 
 class RegisteredResourceBase(BaseModel, ABC):
@@ -268,6 +281,30 @@ class Fragment(str):
         return cls(v)
 
 
+class _SourceKeyJson(BaseModel):
+    """Validate the compact InnerDict source-key representation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    filename: str = Field(alias=KTP_FILENAME_COL)
+    fragment: dict[str, str] = Field(alias=KTP_FRAGMENT_COL)
+
+    @model_validator(mode="after")
+    def validate_source(self, info: ValidationInfo) -> Self:
+        if _JSON_FRAGMENT_TYPE_KEY not in self.fragment:
+            raise ValueError("Invalid source JSON fragment")
+        fragment_type = FragmentType(self.fragment[_JSON_FRAGMENT_TYPE_KEY])
+        if set(self.fragment) != {_JSON_FRAGMENT_TYPE_KEY, fragment_type.value}:
+            raise ValueError("Invalid source JSON fragment fields")
+        if info.context is not None:
+            resource = info.context["resource"]
+            if fragment_type != resource.fragment_type:
+                raise ValueError("Source JSON fragment type does not match registered resource")
+            if self.filename != resource.name:
+                raise ValueError("Source JSON filename does not match registered resource")
+        return self
+
+
 class SourceKey(BaseModel):
     """Uniquely identifies the source of a particular InnerDict.
     
@@ -290,6 +327,26 @@ class SourceKey(BaseModel):
     def to_string_key(self) -> str:
         """Generate a unique string representation for this source."""
         return f"{self.resource.name}#{self.resource.fragment_type.value}:{self.fragment}"
+
+    def to_json_key(self) -> str:
+        """Serialize a source as a compact JSON object key."""
+        fragment_type = self.resource.fragment_type
+        return json.dumps({
+            KTP_FILENAME_COL: self.resource.name,
+            KTP_FRAGMENT_COL: {
+                _JSON_FRAGMENT_TYPE_KEY: fragment_type.value,
+                fragment_type.value: str(self.fragment),
+            },
+        }, sort_keys=True, separators=(",", ":"))
+
+    @classmethod
+    def from_json_key(
+        cls, key: str, resource: RegisteredResource | CompositeRegisteredResource,
+    ) -> "SourceKey":
+        """Deserialize a compact JSON key using its registered resources."""
+        serialized = _SourceKeyJson.model_validate_json(key, context={"resource": resource})
+        fragment_value = serialized.fragment[resource.fragment_type.value]
+        return cls(resource=resource, fragment=fragment_value)
     
     @classmethod
     def from_string_key(

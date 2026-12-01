@@ -1756,7 +1756,8 @@ def run(context: PipelineContext) -> StepResult:
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
         SELECT * EXCLUDE (
-            row_draw_group, row_draw_num, source_draw_group, source_draw_num
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
         )
         FROM ranked
         ORDER BY
@@ -1807,7 +1808,8 @@ def run(context: PipelineContext) -> StepResult:
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
         SELECT * EXCLUDE (
-            row_draw_group, row_draw_num, source_draw_group, source_draw_num
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
         )
         FROM ranked
         ORDER BY

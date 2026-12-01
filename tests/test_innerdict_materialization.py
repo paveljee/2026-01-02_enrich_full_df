@@ -16,7 +16,7 @@ from src.helpers.schema import (
     INNERDICT_TABLE_SCHEMA,
 )
 from src.helpers.ssn_hit_selection import ssn_sum_hit_1pct_sql
-from src.helpers.vars import DRAW_LABEL, KTP_NAMEKEY_COL
+from src.helpers.vars import DRAW_LABEL, KTP_FRAGMENT_COL, KTP_NAMEKEY_COL
 
 
 @pytest.mark.parametrize(
@@ -34,6 +34,7 @@ def test_innerdict_contract_materializes_and_hydrates_ordered_rows(
             CREATE TABLE {source_relation} (
                 "{KTP_NAMEKEY_COL}" VARCHAR,
                 "{DRAW_LABEL}" VARCHAR,
+                "{KTP_FRAGMENT_COL}" BIGINT,
                 row_order INTEGER,
                 integer_value BIGINT,
                 nullable_value DOUBLE,
@@ -43,11 +44,11 @@ def test_innerdict_contract_materializes_and_hydrates_ordered_rows(
             '''
         )
         conn.executemany(
-            f"INSERT INTO {source_relation} VALUES (?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO {source_relation} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                ("key-a", "7", 1, 1186, None, True, '{"match":"first"}'),
-                ("key-a", "7", 2, 7, 1.25, False, '{"match":"second"}'),
-                ("key-b", "8", 3, 9, None, True, '{"match":"third"}'),
+                ("key-a", "7", 806, 1, 1186, None, True, '{"match":"first"}'),
+                ("key-a", "7", 807, 2, 7, 1.25, False, '{"match":"second"}'),
+                ("key-b", "8", 808, 3, 9, None, True, '{"match":"third"}'),
             ],
         )
 
@@ -69,6 +70,7 @@ def test_innerdict_contract_materializes_and_hydrates_ordered_rows(
         assert all(KTP_NAMEKEY_COL not in record for record in key_a_records)
         assert key_a_records[0] == {
             DRAW_LABEL: "7",
+            KTP_FRAGMENT_COL: 806,
             "row_order": 1,
             "integer_value": 1186,
             "nullable_value": None,
@@ -89,6 +91,10 @@ def test_innerdict_contract_materializes_and_hydrates_ordered_rows(
             inner.data["row_order"]
             for inner in outer_dict.get_inner_by_key("key-a")
         ] == [1, 2]
+        assert [
+            inner.data[KTP_FRAGMENT_COL]
+            for inner in outer_dict.get_inner_by_key("key-a")
+        ] == [806, 807]
         assert all(
             inner.data[DRAW_LABEL] == "7"
             for inner in outer_dict.get_inner_by_key("key-a")

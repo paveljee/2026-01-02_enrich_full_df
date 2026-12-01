@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from datetime import datetime, timezone
 from enum import StrEnum
 from http import HTTPStatus
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal, NewType, Protocol, Self
 from urllib import error as urllib_error
@@ -50,7 +51,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     DASHBOARD_SOCKET_PATH,
     DASHBOARD_SOCKET_PATH_ENV_NAME,
     DOCX_TO_AI_AUGMENT_COLUMNS,
-    DRAW_SORT_PART,
     ETAG_HEADER,
     HTTP_GET_METHOD,
     HTTP_POST_METHOD,
@@ -123,6 +123,7 @@ from src.detours.detour_ai_augment.protected.src.shared import (
     parse_appendwatch_report_bytes,
     pydantic_diagnostic_json,
     source_key_from_header_value,
+    source_key_header_value,
     utc_datetime_from_unix_usec,
 )
 from src.helpers.architecture import FrozenStrictModel
@@ -136,7 +137,6 @@ from src.helpers.outerdict_utils import DRAW_COMPARATOR
 from src.helpers.vars import (
     CARD_INTRODUCTION,
     DRAW_LABEL,
-    DRAW_PILOT_PREFIX,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,
     KTP_LAST_NAME_COL,
@@ -313,42 +313,6 @@ RemotePid = NewType("RemotePid", int)
 
 def emit_log(prefix: str, message: str) -> None:
     print(f"{prefix} {message}", flush=True)
-
-
-def natural_sort_tokens(value: str) -> tuple[tuple[int, int | str], ...]:
-    return tuple(
-        (0, int(part)) if part.isdigit() else (1, part.casefold())
-        for part in DRAW_SORT_PART.findall(value)
-    )
-
-
-def draw_sort_key(
-    value: str,
-) -> tuple[int, tuple[tuple[int, int | str], ...], str]:
-    raw = value.strip()
-    normalized = raw.casefold()
-    if normalized.startswith(DRAW_PILOT_PREFIX):
-        return (0, natural_sort_tokens(normalized.removeprefix(DRAW_PILOT_PREFIX)), normalized)
-    if raw:
-        group = 1 if raw.isdigit() else 2
-        return (group, natural_sort_tokens(normalized), normalized)
-    return (3, (), normalized)
-
-
-def researcher_sort_key(
-    researcher: _Researcher,
-) -> tuple[
-    tuple[tuple[int, tuple[tuple[int, int | str], ...], str], ...],
-    str,
-    str,
-    str,
-]:
-    return (
-        tuple(draw_sort_key(draw) for draw in researcher.draw_numbers),
-        researcher.namekey.first_name.casefold(),
-        researcher.namekey.last_name.casefold(),
-        researcher.namekey.to_json_key(),
-    )
 
 
 def nicegui_table_column(
@@ -561,8 +525,8 @@ class _RunAttemptView(FrozenStrictModel):
         if rollout is None or source_key is None:
             return Locale.SESSION_STATUS_UNAVAILABLE
         try:
-            filename, line_count = source_key_from_header_value(source_key)
-            if line_count != rollout.line_count:
+            filename, _ = source_key_from_header_value(source_key)
+            if source_key != source_key_header_value(filename, rollout.line_count):
                 raise AppendwatchReportError(Locale.RUN_OUTCOME_SNAPSHOT_INVALID)
             parse_appendwatch_report_bytes(
                 report.decoded_bytes(),
@@ -3833,14 +3797,18 @@ async def publish_completed(
 
 
 def spreadsheet_completed(services: _ApplicationServices, *, martin: bool = False) -> None:
-    completed_rows = sorted(
-        services.controller.completed_run_rows(),
-        key=lambda item: (
-            researcher_sort_key(item[0]),
-            item[1].timestamp,
-            str(item[1].row_id),
-        ),
-    )
+    # completed_run_rows follows the sampled-draw-ordered researcher snapshot.
+    completed_rows = [
+        item
+        for _, attempts in groupby(
+            services.controller.completed_run_rows(),
+            key=lambda item: item[0].namekey.to_json_key(),
+        )
+        for item in sorted(
+            attempts,
+            key=lambda item: (item[1].timestamp, str(item[1].row_id)),
+        )
+    ]
     codex_columns = (
         KTP_FILENAME_COL,
         *(

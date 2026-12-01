@@ -8,7 +8,12 @@ from itertools import product
 import duckdb
 import pytest
 
-from src.helpers.outerdict_utils import DRAW_COMPARATOR, draw_order_sql
+from src.helpers.outerdict_utils import (
+    DRAW_COMPARATOR,
+    draw_order_sql,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+)
 from src.helpers.vars import VALID_DRAW_NUMBER_PATTERN
 
 
@@ -22,6 +27,39 @@ def _bun_json(script: str) -> object:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)
+
+
+def test_draw_sort_ctes_use_complete_canonical_draw_keys() -> None:
+    order = draw_sort_order_by_sql(
+        source_key_col="namekey", filename_col="filename", fragment_col="fragment"
+    )
+    query = f"""
+        WITH base(namekey, draw, filename, fragment) AS (
+            VALUES ('A', 'pilot.10', 'a', 1), ('A', '1', 'a', 2),
+                   ('B', 'pilot.2', 'b', 1), ('C', 'pilot.02', 'c', 1),
+                   ('D', NULL, 'd', 1)
+        ),
+        {draw_sort_ctes_sql(draw_col='draw', source_key_col='namekey')}
+        SELECT namekey, draw, source_draw_group, source_draw_num, source_draw_text
+        FROM ranked ORDER BY {order}
+    """
+    with duckdb.connect(":memory:") as conn:
+        assert conn.execute(query).fetchall() == [
+            ("C", "pilot.02", 0, 2, "pilot.02"),
+            ("B", "pilot.2", 0, 2, "pilot.2"),
+            ("A", "pilot.10", 0, 10, "pilot.10"),
+            ("A", "1", 0, 10, "pilot.10"),
+            ("D", None, 3, None, None),
+        ]
+        invalid_query = f"""
+            WITH base(namekey, draw, filename, fragment) AS (
+                VALUES ('A', ' pilot.2', 'a', 1)
+            ),
+            {draw_sort_ctes_sql(draw_col='draw', source_key_col='namekey')}
+            SELECT * FROM ranked ORDER BY {order}
+        """
+        with pytest.raises(duckdb.InvalidInputException, match="Invalid draw:"):
+            conn.execute(invalid_query).fetchall()
 
 
 def test_bun_comparator_matches_duckdb_draw_order_and_errors() -> None:

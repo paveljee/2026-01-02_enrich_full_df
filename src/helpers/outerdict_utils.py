@@ -155,39 +155,30 @@ def ordered_sample_name_keys(conn: duckdb.DuckDBPyConnection) -> list[NameKey]:
 
 
 def draw_sort_ctes_sql(*, draw_col: str, source_key_col: str) -> str:
+    draw = f'b."{draw_col}"'
+    pilot_order, numeric_order, text_order = draw_order_sql(draw)
     return f"""
         row_ranked AS (
             SELECT
                 b.*,
-                CASE
-                    WHEN starts_with(CAST(b."{draw_col}" AS VARCHAR), '{DRAW_PILOT_PREFIX}') THEN 0
-                    WHEN TRY_CAST(b."{draw_col}" AS BIGINT) IS NOT NULL THEN 1
-                    WHEN b."{draw_col}" IS NULL
-                      OR trim(CAST(b."{draw_col}" AS VARCHAR)) = '' THEN 3
-                    ELSE 2
-                END AS row_draw_group,
-                CASE
-                    WHEN starts_with(CAST(b."{draw_col}" AS VARCHAR), '{DRAW_PILOT_PREFIX}')
-                        THEN TRY_CAST(
-                            split_part(CAST(b."{draw_col}" AS VARCHAR), '.', 2) AS BIGINT
-                        )
-                    WHEN TRY_CAST(b."{draw_col}" AS BIGINT) IS NOT NULL
-                        THEN CAST(b."{draw_col}" AS BIGINT)
-                    ELSE NULL
-                END AS row_draw_num
+                CASE WHEN {draw} IS NULL THEN 3 ELSE {pilot_order} END AS row_draw_group,
+                CASE WHEN {draw} IS NULL THEN NULL ELSE {numeric_order} END AS row_draw_num,
+                {text_order} AS row_draw_text
             FROM base b
         ),
         ranked AS (
             SELECT
                 rr.*,
-                COALESCE(
-                    MIN(CASE WHEN rr.row_draw_group < 3 THEN rr.row_draw_group ELSE NULL END)
-                        OVER (PARTITION BY rr."{source_key_col}"),
-                    3
-                ) AS source_draw_group,
-                MIN(CASE WHEN rr.row_draw_group < 3 THEN rr.row_draw_num ELSE NULL END)
-                    OVER (PARTITION BY rr."{source_key_col}") AS source_draw_num
+                FIRST_VALUE(rr.row_draw_group) OVER source_draw_order AS source_draw_group,
+                FIRST_VALUE(rr.row_draw_num) OVER source_draw_order AS source_draw_num,
+                FIRST_VALUE(rr.row_draw_text) OVER source_draw_order AS source_draw_text
             FROM row_ranked rr
+            WINDOW source_draw_order AS (
+                PARTITION BY rr."{source_key_col}"
+                ORDER BY rr.row_draw_group,
+                         rr.row_draw_num NULLS LAST,
+                         rr.row_draw_text NULLS LAST
+            )
         )
     """
 
@@ -196,9 +187,11 @@ def draw_sort_order_by_sql(*, source_key_col: str, filename_col: str, fragment_c
     return f"""
             source_draw_group,
             source_draw_num NULLS LAST,
+            source_draw_text NULLS LAST,
             "{source_key_col}",
             row_draw_group,
             row_draw_num NULLS LAST,
+            row_draw_text NULLS LAST,
             "{filename_col}",
             "{fragment_col}"
     """
