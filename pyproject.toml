@@ -449,21 +449,22 @@ gen_ordered = sorted(
     ssn_counts, key=lambda pair: (min(pair[1], 2), pair[0].namekey.to_json_key())
 )
 
-expected_rows = []
-
-
-for b, ssn_count in gen_ordered:
-    expected_rows.append((
-        "None" if ssn_count == 0 else "One; XLSX review" if ssn_count == 1 else "Multiple",
-        f"{b.namekey.first_name} {b.namekey.last_name}",
-        b.draw_numbers[0],
-        str(ssn_count),
-    ))
-
-if lines[:2] != [
+MARKDOWN_HEADER = (
     "| Order | Exact DB NameKey | Draw | SSN count |",
     "|---|---|---:|---:|",
-]:
+)
+
+def markdown_row_values(b, ssn_count):
+    return (
+        "None" if ssn_count == 0 else "One; XLSX review" if ssn_count == 1 else "Multiple",
+        f"{b.namekey.first_name} {b.namekey.last_name}".replace("  ", "␠ "),
+        b.draw_numbers[0],
+        str(ssn_count),
+    )
+
+expected_rows = [markdown_row_values(b, ssn_count) for b, ssn_count in gen_ordered]
+
+if tuple(lines[:2]) != MARKDOWN_HEADER:
     raise RuntimeError("Unexpected table header in generated Markdown")
 actual_rows = []
 for line in lines[2:]:
@@ -472,7 +473,6 @@ for line in lines[2:]:
     cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
     if len(cells) != 4:
         raise RuntimeError(f"Invalid generated Markdown row: {line}")
-    cells[1] = cells[1].replace("␠", " ")
     actual_rows.append(tuple(cells))
 if len(actual_rows) != len(expected_rows):
     raise RuntimeError(f"Generated Markdown has {len(actual_rows)} rows; expected {len(expected_rows)}")
@@ -483,22 +483,20 @@ for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, stri
 print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
 
 def render_markdown(rows):
-    rendered = [
-        "| Order | Exact DB NameKey | Draw | SSN count |",
-        "|---|---|---:|---:|",
-    ]
-    for order, name, draw, ssn_count in rows:
-        rendered.append(f"| {order} | {name.replace("  ", "␠ ")} | {draw} | {ssn_count} |")
+    rendered = list(MARKDOWN_HEADER)
+    for b, ssn_count in rows:
+        order, name, draw, count = markdown_row_values(b, ssn_count)
+        rendered.append(f"| {order} | {name} | {draw} | {count} |")
     return "\\n".join(rendered) + "\\n"
 
 original_hash = hashlib.sha256(gen_md_path.read_bytes()).hexdigest()
-reproduced_hash = hashlib.sha256(render_markdown(expected_rows).encode("utf-8")).hexdigest()
+reproduced_hash = hashlib.sha256(render_markdown(gen_ordered).encode("utf-8")).hexdigest()
 assert reproduced_hash == original_hash, (
     f"Markdown SHA-256 mismatch: {reproduced_hash} != {original_hash}"
 )
 print(f"Reproduced Markdown; hashes match: {reproduced_hash}.")
 reproduced_md_path.write_bytes(
-    render_markdown(sorted(expected_rows, key=lambda row: int(row[3]))).encode("utf-8")
+    render_markdown(ordered).encode("utf-8")
 )
 print(f"Reordered and saved reproduced Markdown to {repr(str(reproduced_md_path))}.")
 
