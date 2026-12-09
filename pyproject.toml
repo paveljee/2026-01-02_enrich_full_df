@@ -422,9 +422,11 @@ print(f"Wrote {len(result)} placeholder NameKeys to {output}")
 # Prior, the generated Markdown was copied
 # and pasted from Codex to a file by 
 # a human, recorded in Stone Transparency
-# research software. According to Moti 
-# Mizrahi et al., LLM are "bullshit 
-# machines", and this checks against that.
+# research software.  Please find that full 
+# file at the end of the Pixi task.
+# According to Moti Mizrahi et al., LLMs 
+# are "bullshit machines", and this task 
+# checks against that.
 # Signed off: paveljee
 # =========================================
 
@@ -465,7 +467,43 @@ for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, stri
     if actual != expected:
         raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
 
-print(f"Verified AI-generated Markdown table")
+print(f"Successfully verified AI-generated Markdown table.")
+
+# The Codex-generated Markdown file:
+#
+# \\`\\`\\`markdown
+# | Order | Exact DB NameKey | Draw | SSN count |
+# |---|---|---:|---:|
+# | None | Baerbel-Maria Kurth | 257 | 0 |
+# | None | Huaiyu Y Mi | 150 | 0 |
+# | None | Rasmus Nielsenlo | 175 | 0 |
+# | One; XLSX review | Andrew P Morris | 1 | 1 |
+# | One; XLSX review | Anne M. Fagan | 190 | 1 |
+# | One; XLSX review | Athanasios Vasilakos | 250 | 1 |
+# | One; XLSX review | Nicholas C. Turner | pilot.8 | 1 |
+# | One; XLSX review | Simon␠ White | 168 | 1 |
+# | One; XLSX review | Theo Bestebroer | 212 | 1 |
+# | Multiple | Bin Gao | pilot.1 | 21 |
+# | Multiple | Fei Wang | 90 | 172 |
+# | Multiple | Hao Wang | 231 | 291 |
+# | Multiple | Hidenori Arai | pilot.5 | 2 |
+# | Multiple | Jun Wang | 78 | 277 |
+# | Multiple | Luis Martinez | 47 | 29 |
+# | Multiple | Mark A. Bradford | pilot.6 | 2 |
+# | Multiple | Michael T. Heneka | 98 | 3 |
+# | Multiple | Mingxian Liu | 276 | 2 |
+# | Multiple | Paul Allen | 286 | 9 |
+# | Multiple | Peng Wang | 101 | 237 |
+# | Multiple | Qian Chen | 267 | 104 |
+# | Multiple | Qiao Zhang | 15 | 23 |
+# | Multiple | Wei Gong | 153 | 27 |
+# | Multiple | Wei Lu | 238 | 107 |
+# | Multiple | Ye Wang | 3 | 67 |
+# | Multiple | Yong-Sheng Hu | 92 | 10 |
+# | Multiple | Yu Wang | 48 | 346 |
+# | Multiple | Yuen Wu | 288 | 2 |
+# | Multiple | Yulin Chen | 244 | 18 |
+# \\`\\`\\`
 PY
 '
 """
