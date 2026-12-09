@@ -355,6 +355,7 @@ bash -c '
   set -e
   pixi run -q -e detour-ai-augment python - <<PY
 from collections import Counter
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -430,6 +431,11 @@ print(f"Wrote {len(result)} placeholder NameKeys to {repr(str(output))}.")
 # =========================================
 
 gen_md_path = Path("tmp/29.md")
+# This will be used to reproduce the Markdown 
+# table should all checks pass.
+# signed off: paveljee
+reproduced_md_path = Path("tmp/29-reproduced.md")
+
 if not gen_md_path.exists():
     print(f"Generated Markdown file does not exist - skipping the check.")
     sys.exit(0)
@@ -476,7 +482,29 @@ for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, stri
 
 print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
 
-# The Codex-generated Markdown file:
+def render_markdown(rows):
+    rendered = [
+        "| Order | Exact DB NameKey | Draw | SSN count |",
+        "|---|---|---:|---:|",
+    ]
+    for order, name, draw, ssn_count in rows:
+        rendered.append(f"| {order} | {name.replace("  ", "␠ ")} | {draw} | {ssn_count} |")
+    return "\\n".join(rendered) + "\\n"
+
+original_hash = hashlib.sha256(gen_md_path.read_bytes()).hexdigest()
+reproduced_hash = hashlib.sha256(render_markdown(expected_rows).encode("utf-8")).hexdigest()
+assert reproduced_hash == original_hash, (
+    f"Markdown SHA-256 mismatch: {reproduced_hash} != {original_hash}"
+)
+print(f"Reproduced Markdown; hashes match: {reproduced_hash}.")
+reproduced_md_path.write_bytes(
+    render_markdown(sorted(expected_rows, key=lambda row: int(row[3]))).encode("utf-8")
+)
+print(f"Reordered and saved reproduced Markdown to {repr(str(reproduced_md_path))}.")
+
+# The Codex-generated Markdown file; expected
+# SHA256 hash sum (with a trailing newline):
+# a58da805937eae3df25d2a1b75b0322c361d102c69277898f1242212c2ce48b3
 #
 # \\`\\`\\`markdown
 # | Order | Exact DB NameKey | Draw | SSN count |
