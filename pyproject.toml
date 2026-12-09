@@ -391,21 +391,20 @@ wanted = {
 chosen = [b for b in blueprints if b.ai_augment_ineligibility_category in wanted]
 assert all(len(b.draw_numbers) == 1 for b in chosen), "Expected one draw per selected NameKey"
 
-def tier(b):
-    count = len(b.ssn_innerdicts)
-    return 0 if count == 0 else 1 if count == 1 else 2
-
-counts = Counter(tier(b) for b in chosen)
+ssn_counts = [(b, len(b.ssn_innerdicts)) for b in chosen]
+counts = Counter(min(n, 2) for _, n in ssn_counts)
 if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
     raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
 
-ordered = sorted(chosen, key=lambda b: (tier(b), b.namekey.to_json_key()))
+ordered = sorted(
+    ssn_counts, key=lambda pair: (pair[1], pair[0].namekey.to_json_key())
+)
 result = {
     b.namekey.to_json_key(): [{
         "ktp.filename": "manual_outerdict_mask.json",
         "ktp.fragment": {"type": "author_id", "author_id": ""},
     }]
-    for b in ordered
+    for b, _ in ordered
 }
 
 output.write_text(
@@ -415,7 +414,7 @@ output.write_text(
         for k, v in result.items()
     ) + "\\n}\\n"
 )
-print(f"Wrote {len(result)} placeholder NameKeys to {output}")
+print(f"Wrote {len(result)} placeholder NameKeys to {repr(str(output))}.")
 
 # =========================================
 # Verification of Codex-generated Markdown.
@@ -436,15 +435,23 @@ if not gen_md_path.exists():
     sys.exit(0)
 lines = gen_md_path.read_text(encoding="utf-8").splitlines()
 
-names = {f"{b.namekey.first_name} {b.namekey.last_name}" for b in ordered}
+# Generated Markdown was sloppy in the sense that 
+# it did not figure out to order the rest properly.
+# Therefore need the sloppy order here.
+# signed off: paveljee
+gen_ordered = sorted(
+    ssn_counts, key=lambda pair: (min(pair[1], 2), pair[0].namekey.to_json_key())
+)
+
 expected_rows = []
 
-for b in ordered:
+
+for b, ssn_count in gen_ordered:
     expected_rows.append((
-        "None" if tier(b) == 0 else "One; XLSX review" if tier(b) == 1 else "Multiple",
+        "None" if ssn_count == 0 else "One; XLSX review" if ssn_count == 1 else "Multiple",
         f"{b.namekey.first_name} {b.namekey.last_name}",
         b.draw_numbers[0],
-        str(len(b.ssn_innerdicts)),
+        str(ssn_count),
     ))
 
 if lines[:2] != [
@@ -467,7 +474,7 @@ for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, stri
     if actual != expected:
         raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
 
-print(f"Successfully verified AI-generated Markdown table.")
+print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
 
 # The Codex-generated Markdown file:
 #
