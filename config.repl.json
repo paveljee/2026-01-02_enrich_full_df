@@ -37,7 +37,7 @@
   "files_config": {
     "manual_outerdict_mask": {
       "path": "./data/manual_outerdict_mask.json",
-      "sha256": "1ff74679e96a0e98588d11dab73594c3138c643be2e82d853c2ce9ae3befb1a8",
+      "sha256": "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e",
       "desc": "manual OuterDict mask"
     },
     "openalex_paper_title_parquet": {
