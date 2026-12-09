@@ -398,7 +398,7 @@ if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
     raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
 
 ordered = sorted(
-    ssn_counts, key=lambda pair: (pair[1], pair[0].namekey.to_json_key())
+    ssn_counts, key=lambda pair: (min(pair[1], 2), pair[1], pair[0].namekey.to_json_key())
 )
 result = {
     b.namekey.to_json_key(): [{
