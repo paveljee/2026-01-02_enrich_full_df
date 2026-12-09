@@ -348,6 +348,130 @@ PY
 """
 cwd = "."
 
+
+[tool.pixi.tasks.review-of-29]
+cmd = """
+bash -c '
+  set -e
+  pixi run -q -e detour-ai-augment python - <<PY
+from collections import Counter
+import json
+import sys
+from pathlib import Path
+
+import duckdb
+
+from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_context import (
+    _derive_ai_augment_singular_outerdicts,
+    _load_release_batches,
+)
+from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
+    AiAugmentIneligibilityCategory as Category,
+)
+
+config = json.loads(Path("config_ai_augment.json").read_text(encoding="utf-8"))
+release_map = Path(config["files_config"]["map_subset_0_to_batch"]["path"])
+conn = duckdb.connect(config["db_file"], read_only=True)
+output = Path("tmp/manual_outerdict_mask_subset_x_29_blueprint.json")
+
+try:
+    conn.execute("SET threads=1")
+    conn.execute("SET memory_limit = ?", ["128MB"])
+    blueprints = _derive_ai_augment_singular_outerdicts(
+        conn, _load_release_batches(release_map), sample_seed=config["sample_seed"]
+    )
+finally:
+    conn.close()
+
+wanted = {
+    Category.STAGING_PARTITION_2,
+    Category.STAGING_PARTITION_4_XLSX_NON_EXACT,
+    Category.STAGING_PARTITION_4_MULTIPLE_SSN,
+}
+chosen = [b for b in blueprints if b.ai_augment_ineligibility_category in wanted]
+assert all(len(b.draw_numbers) == 1 for b in chosen), "Expected one draw per selected NameKey"
+
+def tier(b):
+    count = len(b.ssn_innerdicts)
+    return 0 if count == 0 else 1 if count == 1 else 2
+
+counts = Counter(tier(b) for b in chosen)
+if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
+    raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
+
+ordered = sorted(chosen, key=lambda b: (tier(b), b.namekey.to_json_key()))
+result = {
+    b.namekey.to_json_key(): [{
+        "ktp.filename": "manual_outerdict_mask.json",
+        "ktp.fragment": {"type": "author_id", "author_id": ""},
+    }]
+    for b in ordered
+}
+
+output.write_text(
+    "{\\n" + ",\\n".join(
+        f"  {json.dumps(k, ensure_ascii=False)}: "
+        f"{json.dumps(v, separators=(",", ":"), ensure_ascii=False)}"
+        for k, v in result.items()
+    ) + "\\n}\\n"
+)
+print(f"Wrote {len(result)} placeholder NameKeys to {output}")
+
+# =========================================
+# Verification of Codex-generated Markdown.
+# Prior, the generated Markdown was copied
+# and pasted from Codex to a file by 
+# a human, recorded in Stone Transparency
+# research software. According to Moti 
+# Mizrahi et al., LLM are "bullshit 
+# machines", and this checks against that.
+# Signed off: paveljee
+# =========================================
+
+gen_md_path = Path("tmp/29.md")
+if not gen_md_path.exists():
+    print(f"Generated Markdown file does not exist - skipping the check.")
+    sys.exit(0)
+lines = gen_md_path.read_text(encoding="utf-8").splitlines()
+
+names = {f"{b.namekey.first_name} {b.namekey.last_name}" for b in ordered}
+expected_rows = []
+
+for b in ordered:
+    expected_rows.append((
+        "None" if tier(b) == 0 else "One; XLSX review" if tier(b) == 1 else "Multiple",
+        f"{b.namekey.first_name} {b.namekey.last_name}",
+        b.draw_numbers[0],
+        str(len(b.ssn_innerdicts)),
+    ))
+
+if lines[:2] != [
+    "| Order | Exact DB NameKey | Draw | SSN count |",
+    "|---|---|---:|---:|",
+]:
+    raise RuntimeError("Unexpected table header in generated Markdown")
+actual_rows = []
+for line in lines[2:]:
+    if not line.strip():
+        continue
+    cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+    if len(cells) != 4:
+        raise RuntimeError(f"Invalid generated Markdown row: {line}")
+    cells[1] = cells[1].replace("␠", " ")
+    actual_rows.append(tuple(cells))
+if len(actual_rows) != len(expected_rows):
+    raise RuntimeError(f"Generated Markdown has {len(actual_rows)} rows; expected {len(expected_rows)}")
+for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, strict=True), 1):
+    if actual != expected:
+        raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
+
+print(f"Verified AI-generated Markdown table")
+PY
+'
+"""
+cwd = "."
+
+
 # ===============================
 # Default: Tasks for actual tests
 # ===============================
