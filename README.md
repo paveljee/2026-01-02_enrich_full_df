@@ -403,6 +403,24 @@ pixi run duckdb-ui [OPTIONAL_PATH_TO_DB]
 > what low-level transforms are applied within the pipeline, and
 > how, which, and at what point outputs are expulsed.
 
+## Miscellanea
+### Track all sites where SQL queries are submitted to main pipeline DB
+When studying this code base for the main pipeline's codebase (entrypoint `src/repl.py`), it is helpful to see a full list of points where data are written into the DuckDB database (`"db_file"` key in a config JSON file).
+Incidentally I had to study the code base myself, too, as a lot of the code was produced using AI.
+
+As the pipeline is designed to be reproducible from source, the database is disposable; still, most analyzable data in this project are read into and from the DB.
+
+So, how do we do it?
+
+Using Visual Studio Code (Pylance), one can find any `.execute()` call site, right-mouse click it, and click `Find All References` in the context menu.
+This should provide a decent account of the call sites where SQL queries are submitted to DuckDB.
+Note that detours are excepted here because they tend to manage their own connections.
+
+There are a few `.executemany()` call sites beyond that, but they tend to emerge near `.execute()` calls in this code base, so they are less likely to be missed. Still, they may be tracked down likewise - using Pylance's `Find All References`.
+
+This may still miss some call sites; for example, `src/helpers/duckdb_extensions.py` calls `.execute()` on a fake `DuckDBConnectionLike` protocol (IIRC this was vibecoded in to facilitate testing), and Pylance's static type inference will miss that.
+However, to the best of my knowledge, as of `731d4712` commit, this should not miss any particularly meaningful business logic.
+
 <!--- Markdown refs --->
 
 [owl-rdf]: http://www.w3.org/TR/owl-ref/ "OWL Web Ontology Language Reference"
