@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from duckdb import DuckDBPyConnection
+
 from .config import PipelineConfig
 from .context import PipelineContext
 from .data_models import NameKey, OuterDict
@@ -43,7 +45,7 @@ def _artifact_dir(base: Path) -> Path:
     return base / "step_artifacts"
 
 
-def _reset_pipeline(conn, manager: PipelineManager) -> None:
+def _reset_pipeline(conn: DuckDBPyConnection, manager: PipelineManager) -> None:
     tables = [
         "registered_resources",
         "population",
@@ -91,7 +93,7 @@ def _reset_pipeline(conn, manager: PipelineManager) -> None:
     manager.reset_state()
 
 
-def _load_outerdict_stub(conn, table_name: str) -> OuterDict:
+def _load_outerdict_stub(conn: DuckDBPyConnection, table_name: str) -> OuterDict:
     rows = conn.execute(
         f'SELECT "{KTP_NAMEKEY_COL}" FROM {table_name}'
     ).fetchall()
