@@ -8,12 +8,19 @@ from types import SimpleNamespace
 import duckdb
 
 from src.helpers.data_models import NameKey
-from src.helpers.init_pipeline import init_pipeline
+from src.helpers.init_pipeline import _reset_pipeline, init_pipeline
 from src.helpers.jsonlines import dumps_jsonlines
+from src.helpers.pipeline_manager import PipelineManager
 from src.helpers.schema import (
+    INCOME_MAP_TABLE,
+    OPENALEX_WORK_TITLES_TABLE,
+    OUTERDICT_EXCLUDED_NAME_VIEW,
+    OUTERDICT_EXCLUDED_STUB_TABLE,
     OUTERDICT_STUB_TABLE,
     PARQUET_INNERDICT_TABLE,
     PARQUET_LEGACY_ROWS_INNERDICT_TABLE,
+    SSN_SOURCE_TABLE_RESOURCE_KEYS,
+    ssn_source_table_names,
 )
 from src.helpers.vars import (
     KTP_FRAGMENT_COL,
@@ -103,3 +110,40 @@ def test_resume_hydrates_parquet_from_jsonlines_innerdict_table(
     finally:
         result.monitor.stop()
         result.context.manager.close()
+
+
+def test_reset_drops_persisted_and_old_ssn_tables_but_not_similar_names(
+    tmp_path: Path,
+) -> None:
+    files_config = {
+        key: {"path": f"{key}_current.parquet"}
+        for key in SSN_SOURCE_TABLE_RESOURCE_KEYS
+    }
+    manager = PipelineManager(tmp_path / "state.json", tmp_path / "unused.duckdb")
+    source_tables = ssn_source_table_names(files_config)
+    dropped_tables = (
+        INCOME_MAP_TABLE,
+        OPENALEX_WORK_TITLES_TABLE,
+        OUTERDICT_EXCLUDED_STUB_TABLE,
+        *source_tables,
+        "ssn_from_older_config",
+    )
+    conn = duckdb.connect(":memory:")
+    try:
+        for table in (*dropped_tables, "ssnXunrelated"):
+            conn.execute(f"CREATE TABLE {table} (value INTEGER)")
+        conn.execute(f"CREATE VIEW {OUTERDICT_EXCLUDED_NAME_VIEW} AS SELECT 1 AS value")
+
+        _reset_pipeline(conn, manager, files_config)
+
+        remaining = {
+            row[0]
+            for row in conn.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+            ).fetchall()
+        }
+        assert not set(dropped_tables) & remaining
+        assert OUTERDICT_EXCLUDED_NAME_VIEW not in remaining
+        assert "ssnXunrelated" in remaining
+    finally:
+        conn.close()

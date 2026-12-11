@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -18,10 +19,13 @@ from .resource_monitor import ResourceMonitor
 from .resources import PipelineResources, register_pipeline_resources
 from .schema import (
     DOCX_INNERDICT_TABLE,
-    OUTERDICT_NAME_VIEW,
     OUTERDICT_STUB_TABLE,
     PARQUET_INNERDICT_TABLE,
+    RESET_TABLES,
+    RESET_VIEWS,
+    SSN_TABLE_PREFIX,
     XLSX_INNERDICT_TABLE,
+    ssn_source_table_names,
 )
 from .vars import (
     KTP_NAMEKEY_COL,
@@ -45,37 +49,14 @@ def _artifact_dir(base: Path) -> Path:
     return base / "step_artifacts"
 
 
-def _reset_pipeline(conn: DuckDBPyConnection, manager: PipelineManager) -> None:
-    tables = [
-        "registered_resources",
-        "population",
-        "population_names",
-        "population_economy",
-        "samples",
-        "outerdict_stub",
-        "xlsx_innerdicts",
-        "docx_rows",
-        "docx_innerdicts",
-        "ssn_author_matches",
-        "ssn_innerdicts",
-        "card_partitions",
-        "card_partition_review_rows",
-    ]
-    views = [
-        "population_with_names",
-        "population_with_names_economy",
-        "samples_with_context",
-        "samples_with_names",
-        OUTERDICT_NAME_VIEW,
-        "xlsx_matches",
-        "xlsx_output",
-        "docx_matches",
-        "docx_output",
-        "card_partition_review",
-    ]
-    for table in tables:
+def _reset_pipeline(
+    conn: DuckDBPyConnection,
+    manager: PipelineManager,
+    files_config: Mapping[str, Mapping[str, str]],
+) -> None:
+    for table in (*RESET_TABLES, *ssn_source_table_names(files_config)):
         conn.execute(f"DROP TABLE IF EXISTS {table}")
-    for view in views:
+    for view in RESET_VIEWS:
         conn.execute(f"DROP VIEW IF EXISTS {view}")
 
     # Drop any parquet-derived tables/views from prior runs.
@@ -83,8 +64,8 @@ def _reset_pipeline(conn: DuckDBPyConnection, manager: PipelineManager) -> None:
     objects = conn.execute("""
         SELECT table_name, table_type 
         FROM information_schema.tables
-        WHERE table_name LIKE 'ssn_%'
-    """).fetchall()
+        WHERE starts_with(table_name, ?)
+    """, [SSN_TABLE_PREFIX]).fetchall()
     for table_name, table_type in objects:
         if table_type == 'BASE TABLE':
             conn.execute(f"DROP TABLE IF EXISTS {table_name}")
@@ -124,7 +105,7 @@ def init_pipeline(
         if args.new:
             if not reset_confirmed:
                 raise ValueError("Pipeline reset confirmation required for --new.")
-            _reset_pipeline(conn, manager)
+            _reset_pipeline(conn, manager, config.files_config)
 
         session_stamp = None
         if args.new:

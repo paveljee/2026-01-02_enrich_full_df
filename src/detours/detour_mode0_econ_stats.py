@@ -22,6 +22,7 @@ from src.helpers.jsonlines import loads_jsonlines
 from src.helpers.resource_monitor import ResourceMonitor
 from src.helpers.resources import register_resource
 from src.helpers.schema import (
+    INCOME_MAP_TABLE,
     OUTERDICT_STUB_TABLE,
     PARQUET_LEGACY_ROWS_INNERDICT_TABLE,
     PARQUET_OUTPUT_VIEW,
@@ -393,18 +394,18 @@ def _load_income_label_maps_from_db(
     conn: duckdb.DuckDBPyConnection,
 ) -> tuple[dict[str, str], dict[str, str]]:
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    if "income_map" not in tables:
+    if INCOME_MAP_TABLE not in tables:
         raise RuntimeError(
-            "Required persisted table 'income_map' is missing from the DB; "
+            f"Required persisted table '{INCOME_MAP_TABLE}' is missing from the DB; "
             "mode-0 econ stats must run from persisted DB content only."
         )
 
     country_to_income: dict[str, str] = {}
     alias_to_country: dict[str, str] = {}
     for match_name, country, income_label in conn.execute(
-        """
+        f"""
         SELECT DISTINCT match_name, country, income_label
-        FROM income_map
+        FROM {INCOME_MAP_TABLE}
         WHERE country IS NOT NULL AND income_label IS NOT NULL
         """
     ).fetchall():

@@ -32,6 +32,7 @@ from ..helpers.parquet_utils import normalize_parquet_column_name, parquet_colum
 from ..helpers.procedures import ParquetMatchProcedure
 from ..helpers.schema import (
     INNERDICT_SOURCE_RELATIONS,
+    OPENALEX_WORK_TITLES_TABLE,
     OUTERDICT_NAME_VIEW,
     PARQUET_ALL_HITS_TABLE,
     PARQUET_AUTHOR_AGG_TABLE,
@@ -48,7 +49,7 @@ from ..helpers.schema import (
     PARQUET_LEGACY_ROWS_INNERDICT_TABLE,
     PARQUET_OUTPUT_VIEW,
     SAMPLES_WITH_NAMES_VIEW,
-    safe_identifier,
+    ssn_source_table_name,
 )
 from ..helpers.ssn_hit_selection import (
     ssn_hit_metadata_select_sql,
@@ -1110,7 +1111,7 @@ def run(context: PipelineContext) -> StepResult:
     )
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched author_details table")
-    author_table = f"ssn_{safe_identifier(Path(author_details_path).stem)}"
+    author_table = ssn_source_table_name(author_details_path)
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: filtering author_details parquet by distinct hit-selected "
@@ -1135,7 +1136,7 @@ def run(context: PipelineContext) -> StepResult:
     )
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched authors table")
-    authors_table = f"ssn_{safe_identifier(Path(authors_path).stem)}"
+    authors_table = ssn_source_table_name(authors_path)
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: filtering authors parquet by distinct hit-selected "
@@ -1163,9 +1164,7 @@ def run(context: PipelineContext) -> StepResult:
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "Create matched paper-author-affiliation table",
     )
-    paper_author_affiliation_table = (
-        f"ssn_{safe_identifier(Path(paper_author_affiliation_path).stem)}"
-    )
+    paper_author_affiliation_table = ssn_source_table_name(paper_author_affiliation_path)
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: filtering paper_author_affiliation parquet by distinct "
@@ -1195,7 +1194,7 @@ def run(context: PipelineContext) -> StepResult:
     ssnpaa_author_id_col = normalize_parquet_column_name(SSNAD_RAW_AUTHORID_COL, "ssnpaa")
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched affiliations table")
-    affiliations_table = f"ssn_{safe_identifier(Path(affiliations_path).stem)}"
+    affiliations_table = ssn_source_table_name(affiliations_path)
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: filtering affiliations parquet to institutions "
@@ -1237,7 +1236,7 @@ def run(context: PipelineContext) -> StepResult:
         prefix="ssnp",
         normalized_col=SSNP_DATE_COL,
     )
-    papers_table = f"ssn_{safe_identifier(Path(papers_path).stem)}"
+    papers_table = ssn_source_table_name(papers_path)
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: filtering papers parquet to papers referenced by "
@@ -1567,7 +1566,7 @@ def run(context: PipelineContext) -> StepResult:
         f"(unmatched: {unmatched_field_ids}).",
     )
 
-    openalex_work_title_table = "openalex_work_titles"
+    openalex_work_title_table = OPENALEX_WORK_TITLES_TABLE
     materialize_openalex_work_titles(
         openalex_work_title_table,
         context.resources,

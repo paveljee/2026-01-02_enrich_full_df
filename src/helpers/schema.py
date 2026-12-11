@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from pathlib import Path
 
 from .vars import KTP_INNERDICT_JSONLINES_COL, KTP_NAMEKEY_COL
 
@@ -9,6 +11,7 @@ POPULATION_NAMES_TABLE = "population_names"
 POPULATION_NAMES_VIEW = "population_with_names"
 POPULATION_ECON_TABLE = "population_economy"
 POPULATION_ECON_VIEW = "population_with_names_economy"
+INCOME_MAP_TABLE = "income_map"
 
 SAMPLES_TABLE = "samples"
 SAMPLES_VIEW = "samples_with_context"
@@ -49,6 +52,15 @@ PARQUET_INNERDICT_TABLE = "ssn_innerdicts"
 PARQUET_LEGACY_ROWS_INNERDICT_TABLE = "ssn_legacy_rows_innerdicts"
 PARQUET_AUTHOR_OUTPUT_TABLE = "ssn_author_output"
 PARQUET_OUTPUT_VIEW = "ssn_parquet_output"
+OPENALEX_WORK_TITLES_TABLE = "openalex_work_titles"
+SSN_TABLE_PREFIX = "ssn_"
+SSN_SOURCE_TABLE_RESOURCE_KEYS = (
+    "author_details",
+    "authors",
+    "paper_author_affiliation",
+    "affiliations",
+    "papers",
+)
 
 INNERDICT_TABLE_SCHEMA: tuple[tuple[str, str], ...] = (
     (KTP_NAMEKEY_COL, "VARCHAR"),
@@ -64,8 +76,64 @@ CARD_PARTITION_TABLE = "card_partitions"
 CARD_PARTITION_REVIEW_ROWS_TABLE = "card_partition_review_rows"
 CARD_PARTITION_REVIEW_VIEW = "card_partition_review"
 
+RESET_TABLES = (
+    REGISTERED_RESOURCES_TABLE,
+    POPULATION_TABLE,
+    POPULATION_NAMES_TABLE,
+    INCOME_MAP_TABLE,
+    POPULATION_ECON_TABLE,
+    SAMPLES_TABLE,
+    OUTERDICT_STUB_TABLE,
+    OUTERDICT_EXCLUDED_STUB_TABLE,
+    XLSX_INNERDICT_TABLE,
+    DOCX_TABLE,
+    DOCX_INNERDICT_TABLE,
+    PARQUET_AUTHOR_MATCH_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_CANDIDATE_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_SELECTED_PRE_OPENALEX_TABLE,
+    PARQUET_AUTHOR_MATCH_OPENALEX_CHECK_TABLE,
+    PARQUET_AUTHOR_PAPERS_TABLE,
+    PARQUET_ALL_HITS_TABLE,
+    PARQUET_AUTHOR_HIT_AGG_TABLE,
+    PARQUET_AUTHOR_AGG_TABLE,
+    PARQUET_INNERDICT_TABLE,
+    PARQUET_LEGACY_ROWS_INNERDICT_TABLE,
+    PARQUET_AUTHOR_OUTPUT_TABLE,
+    OPENALEX_WORK_TITLES_TABLE,
+    CARD_PARTITION_TABLE,
+    CARD_PARTITION_REVIEW_ROWS_TABLE,
+)
+RESET_VIEWS = (
+    POPULATION_NAMES_VIEW,
+    POPULATION_ECON_VIEW,
+    SAMPLES_VIEW,
+    SAMPLES_WITH_NAMES_VIEW,
+    OUTERDICT_NAME_VIEW,
+    OUTERDICT_EXCLUDED_NAME_VIEW,
+    XLSX_MATCH_VIEW,
+    XLSX_OUTPUT_VIEW,
+    DOCX_MATCH_VIEW,
+    DOCX_OUTPUT_VIEW,
+    PARQUET_AUTHOR_MATCH_NONZERO_HIT_VIEW,
+    PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
+    PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW,
+    PARQUET_OUTPUT_VIEW,
+    CARD_PARTITION_REVIEW_VIEW,
+)
+
 
 def safe_identifier(value: str) -> str:
     cleaned = re.sub(r"[^0-9A-Za-z_]+", "_", value)
     cleaned = re.sub(r"_+", "_", cleaned).strip("_")
     return cleaned.lower() or "unnamed"
+
+
+def ssn_source_table_name(path: str | Path) -> str:
+    return SSN_TABLE_PREFIX + safe_identifier(Path(path).stem)
+
+
+def ssn_source_table_names(files_config: Mapping[str, Mapping[str, str]]) -> tuple[str, ...]:
+    return tuple(
+        ssn_source_table_name(files_config[key]["path"])
+        for key in SSN_SOURCE_TABLE_RESOURCE_KEYS
+    )

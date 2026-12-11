@@ -12,6 +12,7 @@ from ..helpers.context import PipelineContext, StepResult
 from ..helpers.data_models import RegisteredResource
 from ..helpers.duckdb_utils import register_frame
 from ..helpers.schema import (
+    INCOME_MAP_TABLE,
     POPULATION_ECON_TABLE,
     POPULATION_ECON_VIEW,
     POPULATION_NAMES_TABLE,
@@ -171,7 +172,7 @@ def run(context: PipelineContext) -> StepResult:
     income_rows, canonical_map = _load_income_labels(context.resources.world_bank_resource)
     econ_rows = pd.DataFrame(income_rows)
     register_frame(conn, "income_map_frame", econ_rows)
-    conn.execute("CREATE OR REPLACE TABLE income_map AS SELECT * FROM income_map_frame")
+    conn.execute(f"CREATE OR REPLACE TABLE {INCOME_MAP_TABLE} AS SELECT * FROM income_map_frame")
     conn.execute("DROP TABLE IF EXISTS income_map_frame")
 
     aff_cols = [
@@ -247,7 +248,7 @@ def run(context: PipelineContext) -> StepResult:
                 m.country,
                 m.income_label
             FROM aff a
-            JOIN income_map m
+            JOIN {INCOME_MAP_TABLE} m
               ON (' ' || a.aff_tokens || ' ') LIKE '% ' || m.match_norm || ' %'
         )
         SELECT
