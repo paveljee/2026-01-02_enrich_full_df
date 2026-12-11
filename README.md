@@ -405,7 +405,7 @@ pixi run duckdb-ui [OPTIONAL_PATH_TO_DB]
 
 ## Miscellanea
 ### Track all sites where SQL queries are submitted to main pipeline DB
-When studying this code base for the main pipeline's codebase (entrypoint `src/repl.py`), it is helpful to see a full list of points where data are written into the DuckDB database (`"db_file"` key in a config JSON file).
+When studying the main pipeline's codebase (entrypoint `src/repl.py`), it is helpful to see a full list of points where data are written into the DuckDB database (`"db_file"` key in a config JSON file).
 Incidentally I had to study the code base myself, too, as a lot of the code was produced using AI.
 
 As the pipeline is designed to be reproducible from source, the database is disposable; still, most analyzable data in this project are read into and from the DB.
