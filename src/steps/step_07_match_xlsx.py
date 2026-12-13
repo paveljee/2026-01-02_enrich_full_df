@@ -3,11 +3,11 @@ from __future__ import annotations
 import duckdb
 
 from ..helpers.context import PipelineContext, StepResult
-from ..helpers.duckdb_utils import (
+from ..helpers.name_matching import xlsx_match_sql
+from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
     materialize_innerdicts_from_rows_table,
 )
-from ..helpers.name_matching import xlsx_match_sql
 from ..helpers.procedures import XlsxMatchProcedure
 from ..helpers.schema import (
     INNERDICT_SOURCE_RELATIONS,

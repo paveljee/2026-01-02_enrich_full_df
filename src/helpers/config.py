@@ -28,8 +28,8 @@ class MatchRuleVersion(BaseModel):
         allowed = {
             "xlsx_name": {1, 2},
             "docx_name": {1},
-            "ssn_name": {1, 2},
-            "ssn_hit": {1, 2},
+            "ssn_name": {1, 2, 3},
+            "ssn_hit": {1, 2, 3},
             "codex_match": {1, 2},
         }
         for field_name, allowed_versions in allowed.items():

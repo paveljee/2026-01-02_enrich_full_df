@@ -130,10 +130,14 @@ def _config_dict(tmp_path: Path, *, ssn_name_rule_version: int = 2) -> dict[str,
     }
 
 
+@pytest.mark.parametrize("ssn_name_rule_version", [2, 3])
 def test_register_pipeline_resources_creates_and_reuses_author_details_unnest(
     tmp_path: Path,
+    ssn_name_rule_version: int,
 ) -> None:
-    config = PipelineConfig.model_validate(_config_dict(tmp_path, ssn_name_rule_version=2))
+    config = PipelineConfig.model_validate(
+        _config_dict(tmp_path, ssn_name_rule_version=ssn_name_rule_version)
+    )
     conn = _connect_with_unaccent()
     messages: list[str] = []
     try:
@@ -147,7 +151,10 @@ def test_register_pipeline_resources_creates_and_reuses_author_details_unnest(
 
     assert any("HEAVY step ahead" in message for message in messages)
     assert any(KTP_AUTHOR_DETAILS_UNNEST_KEY in message for message in messages)
-    assert any("SSN name rule version: v2" in message for message in messages)
+    assert any(
+        f"SSN name rule version: v{ssn_name_rule_version}" in message
+        for message in messages
+    )
     assert any(OPENALEX_AUTHOR_SEARCH_LOG_KEY in message for message in resources.messages)
     assert any(OPENALEX_PAPER_TITLE_LOG_KEY in message for message in resources.messages)
 
@@ -155,6 +162,7 @@ def test_register_pipeline_resources_creates_and_reuses_author_details_unnest(
     assert resource is not None
     assert resource.name in resources.parquet_resources
     path = Path(resource.__fspath__())
+    assert path.name == f"{KTP_AUTHOR_DETAILS_UNNEST_KEY}_v{ssn_name_rule_version}.parquet"
     title_parquet_resource = resources.openalex_paper_title_parquet_resource
     assert title_parquet_resource is not None
     assert title_parquet_resource.name in resources.parquet_resources
@@ -200,7 +208,10 @@ def test_register_pipeline_resources_creates_and_reuses_author_details_unnest(
         conn.close()
 
     assert columns == [SSNAD_AUTHORID_COL, KTP_ALT_NAME_COL]
-    assert (AUTHOR_DETAILS_UNNEST_RULE_VERSION_METADATA_KEY, "2") in metadata_rows
+    assert (
+        AUTHOR_DETAILS_UNNEST_RULE_VERSION_METADATA_KEY,
+        str(ssn_name_rule_version),
+    ) in metadata_rows
     assert ("A5058677050", "claire m fraser") in rows
     assert ("A5058677050", "claire m. fraser") in rows
     openalex_resource = resources.openalex_author_search_log_resource

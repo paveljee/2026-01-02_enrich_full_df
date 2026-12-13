@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Callable, Final
 
 CARD_INTRODUCTION = """## Introduction
@@ -201,9 +202,44 @@ KTP_DOCX_MATCH_DOCX_NAME_NORM_KEY: Final = "ktp.table_1_researcher_author_norm"
 KTP_SSN_MATCH_RULE_KEY: Final = "ktp.ssn_match_rule"
 KTP_SSN_MATCH_RULE_V1: Final = "v1"
 KTP_SSN_MATCH_RULE_V2: Final = "v2"
+KTP_SSN_MATCH_RULE_V3: Final = "v3"
 KTP_SSN_HIT_RULE_KEY: Final = "ktp.ssn_hit_rule"
 KTP_SSN_HIT_RULE_V1: Final = "v1"
 KTP_SSN_HIT_RULE_V2: Final = "v2"
+KTP_SSN_HIT_RULE_V3: Final = "v3"
+KTP_SSN_HIT_DECISION_REASON_COL: Final = "ktp.ssn_hit_decision_reason"
+
+
+class SsnHitV3DecisionReason(StrEnum):
+    """Final v3 outcome, ordered from strongest evidence to least certain.
+
+    The first token names the authority: ``v2`` selects an ID from v2 survivors
+    using local evidence, ``openalex`` selects its top ID only when that ID is
+    among v2 survivors, and ``none`` means no author ID is selected.
+    """
+
+    # V2 has exactly one surviving ID; keep it even if OpenAlex disagrees.
+    V2_SINGLE = "v2_single"
+    # Missing works counts left several v2 IDs; choose OpenAlex's in-pool ID.
+    OPENALEX_MISSING_WORKS = "openalex_missing_works"
+    # A max-works tie left several v2 IDs; choose OpenAlex's in-pool ID.
+    OPENALEX_MAX_WORKS_TIE = "openalex_max_works_tie"
+    # V2's failed OpenAlex gate restored a pool; choose its in-pool top ID.
+    OPENALEX_V2_GATE_MISMATCH = "openalex_v2_gate_mismatch"
+    # No in-pool OpenAlex ID; choose the unique highest parseable works count.
+    V2_MISSING_WORKS_MAX = "v2_missing_works_max"
+    # No in-pool OpenAlex ID; restore v2's unique max-works winner before its gate.
+    V2_GATE_UNIQUE_WINNER = "v2_gate_unique_winner"
+    # No in-pool OpenAlex ID; break a highest-parseable-works tie with the seed.
+    V2_MISSING_WORKS_TIED_MAX_SEEDED = "v2_missing_works_tied_max_seeded"
+    # No in-pool OpenAlex ID; break the v2 decision-pool max-works tie with the seed.
+    V2_MAX_WORKS_TIE_SEEDED = "v2_max_works_tie_seeded"
+    # V2 has no surviving ID; OpenAlex cannot introduce one, so select none.
+    NONE_NO_V2_SURVIVOR = "none_no_v2_survivor"
+    # Several v2 IDs all lack parseable works counts; abstain without in-pool OpenAlex.
+    NONE_MISSING_WORKS_ALL_UNPARSEABLE = "none_missing_works_all_unparseable"
+
+
 KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL: Final = (
     "ktp.ssn_hit_sum_hit_1pct_is_tukey_outlier"
 )
@@ -695,9 +731,13 @@ __all__ = [
     "KTP_SSN_MATCH_RULE_KEY",
     "KTP_SSN_MATCH_RULE_V1",
     "KTP_SSN_MATCH_RULE_V2",
+    "KTP_SSN_MATCH_RULE_V3",
     "KTP_SSN_HIT_RULE_KEY",
     "KTP_SSN_HIT_RULE_V1",
     "KTP_SSN_HIT_RULE_V2",
+    "KTP_SSN_HIT_RULE_V3",
+    "KTP_SSN_HIT_DECISION_REASON_COL",
+    "SsnHitV3DecisionReason",
     "KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL",
     "KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL",
     "KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL",

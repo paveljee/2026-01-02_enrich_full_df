@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import random
+from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 
@@ -11,11 +14,10 @@ from ..helpers.context import (
     PipelineResources,
     StepResult,
 )
+from ..helpers.data_models import NameKey
 from ..helpers.duckdb_utils import (
-    append_innerdicts_from_jsonlines_table,
     duckdb_quote_identifier,
     duckdb_string_literal,
-    materialize_innerdicts_from_rows_table,
 )
 from ..helpers.files import file_sha256
 from ..helpers.name_matching import (
@@ -28,6 +30,11 @@ from ..helpers.openalex import (
     openalex_paper_title_read_model_log_sha256,
     write_openalex_paper_title_read_model,
 )
+from ..helpers.outerdict_utils import (
+    append_innerdicts_from_jsonlines_table,
+    distinct_nonempty_name_keys,
+    materialize_innerdicts_from_rows_table,
+)
 from ..helpers.parquet_utils import normalize_parquet_column_name, parquet_columns, parquet_filename
 from ..helpers.procedures import ParquetMatchProcedure
 from ..helpers.schema import (
@@ -37,8 +44,10 @@ from ..helpers.schema import (
     PARQUET_ALL_HITS_TABLE,
     PARQUET_AUTHOR_AGG_TABLE,
     PARQUET_AUTHOR_HIT_AGG_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_DECISIONS_TABLE,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_PRE_OPENALEX_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_SELECTED_ROWS_TABLE,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
     PARQUET_AUTHOR_MATCH_NONZERO_HIT_VIEW,
     PARQUET_AUTHOR_MATCH_OPENALEX_CHECK_TABLE,
@@ -48,7 +57,9 @@ from ..helpers.schema import (
     PARQUET_INNERDICT_TABLE,
     PARQUET_LEGACY_ROWS_INNERDICT_TABLE,
     PARQUET_OUTPUT_VIEW,
+    POPULATION_NAMES_TABLE,
     SAMPLES_WITH_NAMES_VIEW,
+    SSN_POPULATION_NAMEKEYS_TABLE,
     ssn_source_table_name,
 )
 from ..helpers.ssn_hit_selection import (
@@ -62,6 +73,7 @@ from ..helpers.ssn_hit_selection import (
     ssn_hit_v2_bounds_summary_sql,
     ssn_hit_v2_candidate_metrics_table_sql,
     ssn_hit_v2_selection_breakdown_sql,
+    ssn_hit_v3_fallback_options_sql,
     ssn_nonzero_hit_view_sql,
     ssn_removed_zero_hit_count_sql,
     ssn_sum_hit_1pct_sql,
@@ -77,12 +89,19 @@ from ..helpers.vars import (
     KTP_LAST_NAME_COL,
     KTP_NAMEKEY_COL,
     KTP_OPENALEX_MATCH_COL,
+    KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL,
+    KTP_OPENALEX_RESPONSE_CODE_COL,
     KTP_OPENALEX_REUSED_COL,
+    KTP_OPENALEX_TOP_AUTHOR_ID_COL,
     KTP_SSN_COUNT_PAPERID_COL,
     KTP_SSN_FIELD_DISPLAY_NAMES_LIST_COL,
+    KTP_SSN_HIT_DECISION_REASON_COL,
+    KTP_SSN_HIT_RULE_KEY,
+    KTP_SSN_HIT_RULE_V3,
     KTP_SSN_MATCH_RULE_KEY,
     KTP_SSN_MATCH_RULE_V1,
     KTP_SSN_MATCH_RULE_V2,
+    KTP_SSN_MATCH_RULE_V3,
     KTP_SSN_SUM_HIT_1PCT_COL,
     KTP_SSN_TOP_INSTITUTIONS_COL,
     KTP_SSN_TOP_OLDEST_PAPERS_COL,
@@ -121,6 +140,7 @@ from ..helpers.vars import (
     STEP_MATCH_PARQUET_LOG_TAG_VIEW_OUTPUT,
     TOP_K_INSTITUTIONS,
     TOP_K_WORKS,
+    SsnHitV3DecisionReason,
 )
 from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
@@ -375,6 +395,236 @@ def _openalex_work_title_needed_paperids_sql(
     """
 
 
+def _apply_v3_hit_selection(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    population_namekeys: list[NameKey],
+    author_id_col: str,
+    openalex_log_path: Path,
+    sample_seed: int,
+    log: Callable[[str], None],
+) -> None:
+    selected_ids: dict[str, list[str]] = {}
+    for name_key, author_id in conn.execute(
+        f'SELECT name_key, CAST("{author_id_col}" AS VARCHAR) '
+        f'FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW}'
+    ).fetchall():
+        if author_id is None:
+            raise ValueError(f"Null v2-selected author ID for {name_key}")
+        ids = selected_ids.setdefault(name_key, [])
+        if author_id not in ids:
+            ids.append(author_id)
+
+    fallback_options = {
+        name_key: (reason, tuple(eligible_ids or ()))
+        for name_key, reason, eligible_ids in conn.execute(
+            ssn_hit_v3_fallback_options_sql(author_id_col=author_id_col)
+        ).fetchall()
+    }
+    baseline = Counter(
+        "none" if not selected_ids.get(nk.to_json_key()) else
+        "single" if len(selected_ids[nk.to_json_key()]) == 1 else "multiple"
+        for nk in population_namekeys
+    )
+    log(
+        f"SSN hit v3 population: {len(population_namekeys):,} NameKeys; "
+        f"v2 exit: none={baseline['none']:,}, single={baseline['single']:,}, "
+        f"multiple={baseline['multiple']:,}."
+    )
+    if len(fallback_options) != baseline["multiple"]:
+        raise ValueError("V3 fallback options do not cover every v2-multiple NameKey")
+
+    outcome_counts: Counter[SsnHitV3DecisionReason] = Counter()
+    openalex_counts: Counter[str] = Counter()
+    decisions: list[tuple[
+        str, list[str], str | None, str, str | None, bool, bool, int | None, int | None
+    ]] = []
+    for index, namekey in enumerate(population_namekeys, start=1):
+        name_key = namekey.to_json_key()
+        ids = selected_ids.get(name_key, [])
+        selected_arg: str | tuple[str, ...] = ids[0] if len(ids) == 1 else tuple(ids)
+        result = check_openalex_author(
+            source_key=name_key,
+            first_name=namekey.first_name,
+            last_name=namekey.last_name,
+            selected_author_id=selected_arg,
+            log_path=openalex_log_path,
+        )
+        openalex_counts["reused" if result.reused else "fetched"] += 1
+        if result.top_author_id is None:
+            openalex_counts["no_result"] += 1
+        elif result.matched:
+            openalex_counts["matched"] += 1
+        else:
+            mismatch_kind = "none" if not ids else "single" if len(ids) == 1 else "multiple"
+            openalex_counts[f"mismatch_{mismatch_kind}"] += 1
+
+        if not ids:
+            chosen, outcome = None, SsnHitV3DecisionReason.NONE_NO_V2_SURVIVOR
+        elif len(ids) == 1:
+            chosen, outcome = ids[0], SsnHitV3DecisionReason.V2_SINGLE
+        else:
+            reason, options = fallback_options[name_key]
+            if result.top_author_id is not None and not result.matched:
+                openalex_counts[f"mismatch_multiple_{reason}"] += 1
+            if any(author_id not in ids for author_id in options):
+                raise ValueError(f"V3 fallback includes an ID outside v2 selection: {name_key}")
+            if result.matched:
+                chosen = result.top_author_id
+                outcome = {
+                    "missing_works": SsnHitV3DecisionReason.OPENALEX_MISSING_WORKS,
+                    "max_works_tie": SsnHitV3DecisionReason.OPENALEX_MAX_WORKS_TIE,
+                    "v2_gate_mismatch": SsnHitV3DecisionReason.OPENALEX_V2_GATE_MISMATCH,
+                }[reason]
+            elif reason == "missing_works":
+                if not options:
+                    chosen, outcome = (
+                        None,
+                        SsnHitV3DecisionReason.NONE_MISSING_WORKS_ALL_UNPARSEABLE,
+                    )
+                elif len(options) == 1:
+                    chosen, outcome = options[0], SsnHitV3DecisionReason.V2_MISSING_WORKS_MAX
+                else:
+                    chosen = random.Random(f"{sample_seed}:{name_key}").choice(sorted(options))
+                    outcome = SsnHitV3DecisionReason.V2_MISSING_WORKS_TIED_MAX_SEEDED
+            elif reason == "max_works_tie":
+                if not options:
+                    raise ValueError(f"No tied max-works author IDs for {name_key}")
+                chosen = random.Random(f"{sample_seed}:{name_key}").choice(sorted(options))
+                outcome = SsnHitV3DecisionReason.V2_MAX_WORKS_TIE_SEEDED
+            elif reason == "v2_gate_mismatch":
+                if len(options) != 1:
+                    raise ValueError(f"Expected one v2 max-works winner for {name_key}")
+                chosen, outcome = options[0], SsnHitV3DecisionReason.V2_GATE_UNIQUE_WINNER
+            else:
+                raise ValueError(f"Unknown v3 fallback reason: {reason}")
+
+        outcome_counts[outcome] += 1
+        if result.top_author_id is not None and not result.matched:
+            log(
+                f"SSN hit v3 OpenAlex mismatch: name_key={name_key}, "
+                f"v2_selected={selected_arg!r}, top={result.top_author_id}, "
+                f"chosen={chosen or '<none>'}, outcome={outcome.value}."
+            )
+        decisions.append((
+            name_key, list(ids), chosen, outcome.value, result.top_author_id,
+            result.matched, result.reused, result.response_code,
+            result.received_at_unix_usec,
+        ))
+        if index % 100 == 0 or index == len(population_namekeys):
+            log(
+                f"SSN hit v3 OpenAlex checks: {index:,}/{len(population_namekeys):,} "
+                f"NameKeys; reused={openalex_counts['reused']:,}, "
+                f"fetched={openalex_counts['fetched']:,}."
+            )
+
+    decisions_table = PARQUET_AUTHOR_MATCH_HIT_DECISIONS_TABLE
+    conn.execute(
+        f"CREATE OR REPLACE TABLE {decisions_table} "
+        "(name_key VARCHAR, v2_selected_author_ids VARCHAR[], "
+        f'"{author_id_col}" VARCHAR, "{KTP_SSN_HIT_DECISION_REASON_COL}" VARCHAR, '
+        f'"{KTP_OPENALEX_TOP_AUTHOR_ID_COL}" VARCHAR, '
+        f'"{KTP_OPENALEX_MATCH_COL}" BOOLEAN, '
+        f'"{KTP_OPENALEX_REUSED_COL}" BOOLEAN, '
+        f'"{KTP_OPENALEX_RESPONSE_CODE_COL}" INTEGER, '
+        f'"{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}" BIGINT)'
+    )
+    if decisions:
+        conn.executemany(
+            f"INSERT INTO {decisions_table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", decisions
+        )
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_MATCH_HIT_SELECTED_ROWS_TABLE} AS
+        SELECT p.* REPLACE (
+            '{KTP_SSN_HIT_RULE_V3}' AS "{KTP_SSN_HIT_RULE_KEY}",
+            d."{KTP_OPENALEX_TOP_AUTHOR_ID_COL}" AS "{KTP_OPENALEX_TOP_AUTHOR_ID_COL}",
+            d."{KTP_OPENALEX_MATCH_COL}" AS "{KTP_OPENALEX_MATCH_COL}",
+            d."{KTP_OPENALEX_REUSED_COL}" AS "{KTP_OPENALEX_REUSED_COL}",
+            d."{KTP_OPENALEX_RESPONSE_CODE_COL}" AS "{KTP_OPENALEX_RESPONSE_CODE_COL}",
+            d."{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}"
+                AS "{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}"
+        )
+        FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} p
+        JOIN {decisions_table} d ON d.name_key = p.name_key
+        WHERE d."{author_id_col}" = CAST(p."{author_id_col}" AS VARCHAR)
+        """
+    )
+    conn.execute(
+        f"CREATE OR REPLACE VIEW {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} AS "
+        f"SELECT * FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_ROWS_TABLE}"
+    )
+    final_count_row = conn.execute(
+        f"SELECT COUNT(DISTINCT name_key) FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW}"
+    ).fetchone()
+    final_single = int(final_count_row[0]) if final_count_row else 0
+    additions = final_single - baseline["single"]
+    final_unresolved = len(population_namekeys) - final_single
+    if additions != sum(
+        count for reason, count in outcome_counts.items()
+        if reason not in {
+            SsnHitV3DecisionReason.NONE_NO_V2_SURVIVOR,
+            SsnHitV3DecisionReason.V2_SINGLE,
+            SsnHitV3DecisionReason.NONE_MISSING_WORKS_ALL_UNPARSEABLE,
+        }
+    ) or final_unresolved != (
+        baseline["none"] + outcome_counts[SsnHitV3DecisionReason.NONE_MISSING_WORKS_ALL_UNPARSEABLE]
+    ):
+        raise ValueError("SSN hit v3 summary does not reconcile with final selection")
+    remaining_multiple = conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT name_key FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} "
+        f'GROUP BY name_key HAVING COUNT(DISTINCT "{author_id_col}") > 1)'
+    ).fetchone()
+    if remaining_multiple is not None and int(remaining_multiple[0]) != 0:
+        raise ValueError("SSN hit v3 retained multiple author IDs")
+    if (
+        openalex_counts["matched"]
+        + openalex_counts["mismatch_none"]
+        + openalex_counts["mismatch_single"]
+        + openalex_counts["mismatch_multiple"]
+        + openalex_counts["no_result"]
+        != len(population_namekeys)
+        or sum(
+            openalex_counts[f"mismatch_multiple_{reason}"]
+            for reason in ("missing_works", "max_works_tie", "v2_gate_mismatch")
+        ) != openalex_counts["mismatch_multiple"]
+    ):
+        raise ValueError("SSN hit v3 OpenAlex comparison summary does not reconcile")
+
+    log(
+        f"SSN hit v3 additions to v2 single-ID matches: total={additions:,}; "
+        "OpenAlex within v2 set: missing-works="
+        f"{outcome_counts[SsnHitV3DecisionReason.OPENALEX_MISSING_WORKS]:,}, "
+        f"max-works-tie={outcome_counts[SsnHitV3DecisionReason.OPENALEX_MAX_WORKS_TIE]:,}, "
+        f"failed-v2-gate={outcome_counts[SsnHitV3DecisionReason.OPENALEX_V2_GATE_MISMATCH]:,}; "
+        "local fallback: missing-works max="
+        f"{outcome_counts[SsnHitV3DecisionReason.V2_MISSING_WORKS_MAX]:,}, "
+        "missing-works tied max/seed="
+        f"{outcome_counts[SsnHitV3DecisionReason.V2_MISSING_WORKS_TIED_MAX_SEEDED]:,}, "
+        f"max-works tie/seed={outcome_counts[SsnHitV3DecisionReason.V2_MAX_WORKS_TIE_SEEDED]:,}, "
+        "failed-v2-gate winner="
+        f"{outcome_counts[SsnHitV3DecisionReason.V2_GATE_UNIQUE_WINNER]:,}."
+    )
+    log(
+        f"SSN hit v3 OpenAlex comparison: matched={openalex_counts['matched']:,}; "
+        f"mismatch with v2 single={openalex_counts['mismatch_single']:,}, "
+        f"mismatch with v2 multiple={openalex_counts['mismatch_multiple']:,} "
+        f"(missing-works={openalex_counts['mismatch_multiple_missing_works']:,}, "
+        f"max-works-tie={openalex_counts['mismatch_multiple_max_works_tie']:,}, "
+        f"failed-v2-gate={openalex_counts['mismatch_multiple_v2_gate_mismatch']:,}), "
+        f"OpenAlex ID but no v2 survivor={openalex_counts['mismatch_none']:,}; "
+        f"no OpenAlex ID={openalex_counts['no_result']:,}; "
+        f"reused={openalex_counts['reused']:,}, fetched={openalex_counts['fetched']:,}."
+    )
+    log(
+        f"SSN hit v3 final: single author ID={final_single:,}/{len(population_namekeys):,}; "
+        f"unresolved={final_unresolved:,} "
+        f"(no v2 survivor={baseline['none']:,}, "
+        "multiple/all works counts unparseable="
+        f"{outcome_counts[SsnHitV3DecisionReason.NONE_MISSING_WORKS_ALL_UNPARSEABLE]:,})."
+    )
+
+
 def run(context: PipelineContext) -> StepResult:
     if context.outer_dict is None:
         raise ValueError("OuterDict not initialized. Run build_outerdict first.")
@@ -419,7 +669,38 @@ def run(context: PipelineContext) -> StepResult:
     author_id_raw = SSNAD_RAW_AUTHORID_COL
     ssn_rule_version = context.config.match_rule_version.ssn_name
     ssn_hit_rule_version = context.config.match_rule_version.ssn_hit
-    ssn_match_rule = KTP_SSN_MATCH_RULE_V2 if ssn_rule_version == 2 else KTP_SSN_MATCH_RULE_V1
+    ssn_match_rule = (
+        KTP_SSN_MATCH_RULE_V3 if ssn_rule_version == 3
+        else KTP_SSN_MATCH_RULE_V2 if ssn_rule_version == 2
+        else KTP_SSN_MATCH_RULE_V1
+    )
+    population_namekeys = (
+        distinct_nonempty_name_keys(conn, POPULATION_NAMES_TABLE)
+        if ssn_rule_version == 3 or ssn_hit_rule_version == 3
+        else []
+    )
+    namekey_relation = OUTERDICT_NAME_VIEW
+    if ssn_rule_version == 3:
+        conn.execute(
+            f'CREATE OR REPLACE TABLE {SSN_POPULATION_NAMEKEYS_TABLE} ('
+            f'"{KTP_NAMEKEY_COL}" VARCHAR, '
+            f'"{KTP_FIRST_NAME_COL}" VARCHAR, '
+            f'"{KTP_LAST_NAME_COL}" VARCHAR)'
+        )
+        if population_namekeys:
+            conn.executemany(
+                f"INSERT INTO {SSN_POPULATION_NAMEKEYS_TABLE} VALUES (?, ?, ?)",
+                [
+                    (namekey.to_json_key(), namekey.first_name, namekey.last_name)
+                    for namekey in population_namekeys
+                ],
+            )
+        namekey_relation = SSN_POPULATION_NAMEKEYS_TABLE
+        log_tag(
+            STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+            f"SSN name v3: {len(population_namekeys):,} distinct nonempty "
+            "population NameKeys for author-details matching.",
+        )
     ktp_match_key_expr = sciscinet_ktp_name_norm_sql(
         f'"{KTP_FIRST_NAME_COL}"',
         f'"{KTP_LAST_NAME_COL}"',
@@ -699,7 +980,8 @@ def run(context: PipelineContext) -> StepResult:
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
         "HEAVY step ahead: author_details exact-name matching scans precomputed "
-        "author-name keys and joins against all outerdict name keys. Display payloads "
+        "author-name keys and joins against all "
+        f"{'population' if ssn_rule_version == 3 else 'outerdict'} name keys. Display payloads "
         "are deferred until after nonzero-hit pruning.",
     )
     conn.execute(
@@ -711,7 +993,7 @@ def run(context: PipelineContext) -> StepResult:
                 "{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
                 "{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}",
                 {ktp_match_key_expr} AS match_key_norm
-            FROM {OUTERDICT_NAME_VIEW}
+            FROM {namekey_relation}
         )
         SELECT DISTINCT
             n.name_key AS name_key,
@@ -902,7 +1184,7 @@ def run(context: PipelineContext) -> StepResult:
         f"removed zero-hit rows={removed_zero_hit_count:,}.",
     )
 
-    if ssn_hit_rule_version == 2:
+    if ssn_hit_rule_version in (2, 3):
         log_tag(
             STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
             "Create SSN hit v2 candidate metric table",
@@ -948,10 +1230,10 @@ def run(context: PipelineContext) -> StepResult:
     conn.execute(
         ssn_hit_selected_view_sql(
             author_id_col=author_id_col,
-            hit_rule_version=ssn_hit_rule_version,
+            hit_rule_version=2 if ssn_hit_rule_version == 3 else ssn_hit_rule_version,
         )
     )
-    if ssn_hit_rule_version == 2:
+    if ssn_hit_rule_version in (2, 3):
         apply_openalex_confidence_gate()
     hit_selected_stats_row = conn.execute(
         f"""
@@ -967,13 +1249,14 @@ def run(context: PipelineContext) -> StepResult:
     hit_selected_authors = int(hit_selected_stats_row[2]) if hit_selected_stats_row else 0
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER,
-        "Hit-selected author-match view: "
+        f"{'Hit-selected v2 baseline' if ssn_hit_rule_version == 3 else 'Hit-selected'} "
+        "author-match view: "
         f"kept {hit_selected_rows:,}/{nonzero_hit_rows:,} nonzero-hit rows, "
         f"{hit_selected_name_keys:,} name keys, "
         f"{hit_selected_authors:,} author IDs.",
     )
 
-    if ssn_hit_rule_version == 2:
+    if ssn_hit_rule_version in (2, 3):
         breakdown_row = conn.execute(
             ssn_hit_v2_selection_breakdown_sql(author_id_col=author_id_col)
         ).fetchone()
@@ -1057,6 +1340,16 @@ def run(context: PipelineContext) -> StepResult:
             f"one-row name keys={one_selected_row_name_keys:,}, "
             f"multi-row/tied name keys={multi_selected_row_name_keys:,}, "
             f"max selected rows for one name key={max_selected_rows_per_name_key:,}.",
+        )
+
+    if ssn_hit_rule_version == 3:
+        _apply_v3_hit_selection(
+            conn,
+            population_namekeys=population_namekeys,
+            author_id_col=author_id_col,
+            openalex_log_path=openalex_log_path,
+            sample_seed=context.config.sample_seed,
+            log=lambda message: log_tag(STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER, message),
         )
 
     log_tag(
@@ -1379,7 +1672,7 @@ def run(context: PipelineContext) -> StepResult:
             CAST(agg."{SSN_FIELD_IDS_LIST_COL}" AS VARCHAR) AS "{SSN_FIELD_IDS_LIST_COL}",
             agg."{KTP_SSN_SUM_HIT_1PCT_COL}"
         FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-        LEFT JOIN source_draw sd
+        {'JOIN' if ssn_rule_version == 3 else 'LEFT JOIN'} source_draw sd
           ON sd."{KTP_NAMEKEY_COL}" = m.name_key
         JOIN {author_table} a
           ON a."{author_id_col}" = m."{author_id_col}"

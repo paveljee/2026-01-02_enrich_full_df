@@ -142,7 +142,7 @@ def ssn_hit_selected_author_ids_view_sql(*, author_id_col: str) -> str:
 def ssn_hit_metadata_select_sql(*, hit_rule_version: int, table_alias: str = "m") -> str:
     if hit_rule_version == 1:
         return ""
-    if hit_rule_version != 2:
+    if hit_rule_version not in (2, 3):
         raise ValueError(f"Unsupported SSN hit rule version: {hit_rule_version}")
 
     return f""",
@@ -507,6 +507,55 @@ def ssn_hit_selected_view_sql(
         WHERE w.ssn_hit_singleton_nonzero
            OR w.ssn_hit_return_all_nonzero
            OR w.ssn_hit_unique_max_works_winner
+    """
+
+
+def ssn_hit_v3_fallback_options_sql(*, author_id_col: str) -> str:
+    return f"""
+        WITH multiple AS (
+            SELECT name_key
+            FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW}
+            GROUP BY name_key
+            HAVING COUNT(DISTINCT "{author_id_col}") > 1
+        ),
+        scored AS (
+            SELECT c.*,
+                   MAX(c.ssn_hit_works_count_metric) OVER (PARTITION BY c.name_key)
+                       AS max_parseable_works,
+                   BOOL_OR(c.ssn_hit_multi_candidate_missing_works_count)
+                       OVER (PARTITION BY c.name_key) AS has_missing_works,
+                   BOOL_OR(c.ssn_hit_max_works_tie)
+                       OVER (PARTITION BY c.name_key) AS has_max_works_tie
+            FROM {PARQUET_AUTHOR_MATCH_HIT_CANDIDATE_TABLE} c
+            JOIN multiple m ON m.name_key = c.name_key
+        ),
+        eligible AS (
+            SELECT
+                name_key,
+                CAST("{author_id_col}" AS VARCHAR) AS author_id,
+                CASE
+                    WHEN has_missing_works THEN 'missing_works'
+                    WHEN has_max_works_tie THEN 'max_works_tie'
+                    ELSE 'v2_gate_mismatch'
+                END AS reason,
+                CASE
+                    WHEN has_missing_works THEN
+                        ssn_hit_works_count_metric IS NOT NULL
+                        AND ssn_hit_works_count_metric = max_parseable_works
+                    WHEN has_max_works_tie THEN
+                        ssn_hit_decision_pool_row
+                        AND ssn_hit_works_count_metric
+                            IS NOT DISTINCT FROM ssn_hit_decision_pool_max_works
+                    ELSE ssn_hit_unique_max_works_winner
+                END AS is_eligible
+            FROM scored
+        )
+        SELECT name_key, reason,
+               LIST(DISTINCT author_id ORDER BY author_id)
+                   FILTER (WHERE is_eligible) AS eligible_ids
+        FROM eligible
+        GROUP BY name_key, reason
+        ORDER BY name_key
     """
 
 

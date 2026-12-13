@@ -206,9 +206,10 @@ from src.helpers.data_models.http_request_log import (
     HttpRequestLogRecord,
     redact_http_request_log_query,
 )
-from src.helpers.duckdb_utils import duckdb_quote_identifier, materialize_innerdicts_from_rows_table
+from src.helpers.duckdb_utils import duckdb_quote_identifier
 from src.helpers.jsonlines import loads_jsonlines
 from src.helpers.name_matching import normalized_tokens_sql
+from src.helpers.outerdict_utils import materialize_innerdicts_from_rows_table
 from src.helpers.vars import (
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,

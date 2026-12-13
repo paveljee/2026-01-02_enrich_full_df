@@ -346,7 +346,7 @@ def sciscinet_ktp_name_norm_sql(
 ) -> str:
     if rule_version == 1:
         return f"lower(unaccent({first_expr} || ' ' || {last_expr}))"
-    if rule_version == 2:
+    if rule_version in (2, 3):
         return _sciscinet_punctuation_space_norm_sql(
             f"COALESCE({first_expr}, '') || ' ' || COALESCE({last_expr}, '')"
         )
@@ -360,7 +360,7 @@ def sciscinet_author_name_norm_sql(
 ) -> str:
     if rule_version == 1:
         return f"lower(unaccent({name_expr}))"
-    if rule_version == 2:
+    if rule_version in (2, 3):
         return _sciscinet_punctuation_space_norm_sql(name_expr)
     raise ValueError(f"Unsupported SciSciNet match rule version: {rule_version}")
 
@@ -372,10 +372,10 @@ def sciscinet_author_alt_name_key_exprs_sql(
 ) -> tuple[str, ...]:
     if rule_version == 1:
         return (sciscinet_author_name_norm_sql(name_expr, rule_version=1),)
-    if rule_version == 2:
+    if rule_version in (2, 3):
         return (
             f"trim(regexp_replace(lower(unaccent(COALESCE({name_expr}, ''))), '\\s+', ' ', 'g'))",
-            sciscinet_author_name_norm_sql(name_expr, rule_version=2),
+            sciscinet_author_name_norm_sql(name_expr, rule_version=rule_version),
         )
     raise ValueError(f"Unsupported SciSciNet match rule version: {rule_version}")
 

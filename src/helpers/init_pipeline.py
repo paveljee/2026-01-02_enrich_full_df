@@ -12,7 +12,7 @@ from .config import PipelineConfig
 from .context import PipelineContext
 from .data_models import NameKey, OuterDict
 from .diagnostics import DiagnosticsReport
-from .duckdb_utils import append_innerdicts_from_jsonlines_table
+from .outerdict_utils import append_innerdicts_from_jsonlines_table
 from .pipeline_manager import PipelineManager
 from .procedures import DocxMatchProcedure, ParquetMatchProcedure, XlsxMatchProcedure
 from .resource_monitor import ResourceMonitor

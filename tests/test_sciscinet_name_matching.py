@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 import pandas as pd
 import pytest
 import requests
 
+from src.helpers.data_models import NameKey
 from src.helpers.duckdb_extensions import load_duckdb_extension_from_config_path
 from src.helpers.name_matching import (
     sciscinet_author_alt_name_key_exprs_sql,
@@ -31,7 +33,10 @@ from src.helpers.openalex import (
 )
 from src.helpers.schema import (
     PARQUET_AUTHOR_HIT_AGG_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_CANDIDATE_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_DECISIONS_TABLE,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_PRE_OPENALEX_TABLE,
+    PARQUET_AUTHOR_MATCH_HIT_SELECTED_ROWS_TABLE,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
     PARQUET_AUTHOR_MATCH_NONZERO_HIT_VIEW,
     PARQUET_AUTHOR_MATCH_TABLE,
@@ -44,6 +49,7 @@ from src.helpers.ssn_hit_selection import (
     ssn_hit_selected_view_sql,
     ssn_hit_v2_candidate_metrics_table_sql,
     ssn_hit_v2_selection_breakdown_sql,
+    ssn_hit_v3_fallback_options_sql,
     ssn_nonzero_hit_view_sql,
 )
 from src.helpers.vars import (
@@ -57,10 +63,12 @@ from src.helpers.vars import (
     KTP_OPENALEX_REUSED_COL,
     KTP_OPENALEX_TOP_AUTHOR_ID_COL,
     KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL,
+    KTP_SSN_HIT_DECISION_REASON_COL,
     KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL,
     KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL,
     KTP_SSN_HIT_RULE_KEY,
     KTP_SSN_HIT_RULE_V2,
+    KTP_SSN_HIT_RULE_V3,
     KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL,
     KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL,
     KTP_SSN_HIT_WORKS_COUNT_RAW_COL,
@@ -68,7 +76,9 @@ from src.helpers.vars import (
     KTP_SSNAD_MATCH_COL,
     KTP_SSNAP_FILENAME_COL,
     SSNAD_AUTHORID_COL,
+    SsnHitV3DecisionReason,
 )
+from src.steps.step_09_match_parquet import _apply_v3_hit_selection
 
 REPO_DEV_INSTANCE_PATH = Path(
     "/Volumes/home/aicode/2026-01-02_enrich_full_df"
@@ -429,6 +439,10 @@ def test_ssn_hit_v2_selects_singletons_unique_max_and_review_fallbacks(
 
         _create_v2_hit_selected_view(conn, author_details_path)
 
+        fallback_options = conn.execute(
+            ssn_hit_v3_fallback_options_sql(author_id_col=SSNAD_AUTHORID_COL)
+        ).fetchall()
+
         selected_rows = conn.execute(
             f'''
             SELECT
@@ -453,6 +467,10 @@ def test_ssn_hit_v2_selects_singletons_unique_max_and_review_fallbacks(
     finally:
         conn.close()
 
+    assert fallback_options == [
+        ("multi-missing", "missing_works", ["A401"]),
+        ("tie", "max_works_tie", ["A300", "A301"]),
+    ]
     assert selected_rows == [
         ("fallback", "A101", KTP_SSN_HIT_RULE_V2, False, False, 11, True),
         ("multi-missing", "A400", KTP_SSN_HIT_RULE_V2, False, False, None, True),
@@ -462,6 +480,157 @@ def test_ssn_hit_v2_selects_singletons_unique_max_and_review_fallbacks(
         ("tie", "A301", KTP_SSN_HIT_RULE_V2, False, False, 70, True),
         ("unique", "A201", KTP_SSN_HIT_RULE_V2, False, False, 50, True),
     ]
+
+
+def test_ssn_hit_v3_resolves_population_and_reconciles_log(tmp_path: Path) -> None:
+    names = {
+        label: NameKey(first_name=label, last_name="Case")
+        for label in (
+            "Zero", "Single", "Missing", "MissingTie", "Tie", "Gate", "OpenAlex",
+            "AllMissing", "Outside",
+        )
+    }
+    keys = {label: namekey.to_json_key() for label, namekey in names.items()}
+    selected = [
+        ("Single", "A"),
+        ("Missing", "B"), ("Missing", "C"),
+        ("MissingTie", "N"), ("MissingTie", "O"), ("MissingTie", "P"),
+        ("Tie", "D"), ("Tie", "E"),
+        ("Gate", "F"), ("Gate", "G"),
+        ("OpenAlex", "H"), ("OpenAlex", "I"),
+        ("AllMissing", "J"), ("AllMissing", "K"),
+        ("Outside", "L"), ("Outside", "M"),
+    ]
+    candidates = [
+        ("Missing", "B", None, True, False, False, True, None),
+        ("Missing", "C", 10.0, True, False, False, True, None),
+        ("MissingTie", "N", 10.0, True, False, False, True, None),
+        ("MissingTie", "O", 10.0, True, False, False, True, None),
+        ("MissingTie", "P", None, True, False, False, True, None),
+        ("Tie", "D", 5.0, False, True, False, True, 5.0),
+        ("Tie", "E", 5.0, False, True, False, True, 5.0),
+        ("Gate", "F", 10.0, False, False, True, True, 10.0),
+        ("Gate", "G", 5.0, False, False, False, True, 10.0),
+        ("OpenAlex", "H", 5.0, False, True, False, True, 5.0),
+        ("OpenAlex", "I", 5.0, False, True, False, True, 5.0),
+        ("AllMissing", "J", None, True, False, False, True, None),
+        ("AllMissing", "K", None, True, False, False, True, None),
+        ("Outside", "L", 12.0, True, False, False, True, None),
+        ("Outside", "M", None, True, False, False, True, None),
+    ]
+    conn = duckdb.connect(":memory:")
+    log_messages: list[str] = []
+    try:
+        conn.execute(
+            'CREATE TABLE v2_selected_fixture ('
+            f'name_key VARCHAR, "{SSNAD_AUTHORID_COL}" VARCHAR, '
+            f'"{KTP_SSN_HIT_RULE_KEY}" VARCHAR, '
+            f'"{KTP_OPENALEX_TOP_AUTHOR_ID_COL}" VARCHAR, '
+            f'"{KTP_OPENALEX_MATCH_COL}" BOOLEAN, '
+            f'"{KTP_OPENALEX_REUSED_COL}" BOOLEAN, '
+            f'"{KTP_OPENALEX_RESPONSE_CODE_COL}" INTEGER, '
+            f'"{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}" BIGINT)'
+        )
+        conn.executemany(
+            "INSERT INTO v2_selected_fixture VALUES (?, ?, 'v2', NULL, NULL, NULL, NULL, NULL)",
+            [(keys[label], author_id) for label, author_id in selected],
+        )
+        conn.execute(
+            f"CREATE VIEW {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} AS "
+            "SELECT * FROM v2_selected_fixture"
+        )
+        conn.execute(
+            f'CREATE TABLE {PARQUET_AUTHOR_MATCH_HIT_CANDIDATE_TABLE} ('
+            f'name_key VARCHAR, "{SSNAD_AUTHORID_COL}" VARCHAR, '
+            'ssn_hit_works_count_metric DOUBLE, '
+            'ssn_hit_multi_candidate_missing_works_count BOOLEAN, '
+            'ssn_hit_max_works_tie BOOLEAN, '
+            'ssn_hit_unique_max_works_winner BOOLEAN, '
+            'ssn_hit_decision_pool_row BOOLEAN, '
+            'ssn_hit_decision_pool_max_works DOUBLE)'
+        )
+        conn.executemany(
+            f"INSERT INTO {PARQUET_AUTHOR_MATCH_HIT_CANDIDATE_TABLE} "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(keys[label], *values) for label, *values in candidates],
+        )
+        top_ids = {"Zero": "Z", "Single": "B", "OpenAlex": "I", "Outside": "X"}
+
+        def fake_get(url: str, *, timeout: float) -> requests.Response:
+            assert timeout > 0
+            first_name = parse_qs(urlsplit(url).query)["search"][0].split()[0]
+            top_id = top_ids.get(first_name)
+            response = requests.Response()
+            response.status_code = HTTPStatus.OK
+            response._content = json.dumps({
+                "results": [{"id": f"https://openalex.org/{top_id}"}]
+                if top_id is not None else []
+            }).encode("utf-8")
+            return response
+
+        with patch.dict("os.environ", {"OPENALEX_API_KEY": "fixture"}), patch.object(
+            requests, "get", side_effect=fake_get
+        ) as request_get:
+            _apply_v3_hit_selection(
+                conn,
+                population_namekeys=list(names.values()),
+                author_id_col=SSNAD_AUTHORID_COL,
+                openalex_log_path=tmp_path / "openalex.jsonl",
+                sample_seed=42,
+                log=log_messages.append,
+            )
+        assert request_get.call_count == len(names)
+        final_rows = conn.execute(
+            f'SELECT name_key, "{SSNAD_AUTHORID_COL}", "{KTP_SSN_HIT_RULE_KEY}" '
+            f'FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW}'
+        ).fetchall()
+        assert conn.execute(
+            f"SELECT COUNT(*) FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_ROWS_TABLE}"
+        ).fetchone() == (7,)
+        decision_rows = conn.execute(
+            f'SELECT name_key, v2_selected_author_ids, "{SSNAD_AUTHORID_COL}", '
+            f'"{KTP_SSN_HIT_DECISION_REASON_COL}" '
+            f"FROM {PARQUET_AUTHOR_MATCH_HIT_DECISIONS_TABLE}"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    final_ids = {name_key: author_id for name_key, author_id, _ in final_rows}
+    decisions_by_key = {
+        name_key: (v2_ids, chosen, reason)
+        for name_key, v2_ids, chosen, reason in decision_rows
+    }
+    assert len(decisions_by_key) == len(names)
+    assert decisions_by_key[keys["Zero"]] == (
+        [], None, SsnHitV3DecisionReason.NONE_NO_V2_SURVIVOR.value
+    )
+    assert decisions_by_key[keys["AllMissing"]] == (
+        ["J", "K"], None, SsnHitV3DecisionReason.NONE_MISSING_WORKS_ALL_UNPARSEABLE.value
+    )
+    assert decisions_by_key[keys["Gate"]] == (
+        ["F", "G"], "F", SsnHitV3DecisionReason.V2_GATE_UNIQUE_WINNER.value
+    )
+    assert decisions_by_key[keys["MissingTie"]][2] == (
+        SsnHitV3DecisionReason.V2_MISSING_WORKS_TIED_MAX_SEEDED.value
+    )
+    assert set(final_ids) == {keys[label] for label in (
+        "Single", "Missing", "MissingTie", "Tie", "Gate", "OpenAlex", "Outside"
+    )}
+    assert final_ids[keys["Single"]] == "A"
+    assert final_ids[keys["Missing"]] == "C"
+    assert final_ids[keys["MissingTie"]] in {"N", "O"}
+    assert final_ids[keys["Tie"]] in {"D", "E"}
+    assert final_ids[keys["Gate"]] == "F"
+    assert final_ids[keys["OpenAlex"]] == "I"
+    assert final_ids[keys["Outside"]] == "L"
+    assert all(rule == KTP_SSN_HIT_RULE_V3 for _, _, rule in final_rows)
+    assert any("v2 exit: none=1, single=1, multiple=7" in msg for msg in log_messages)
+    assert any("total=6; OpenAlex within v2 set:" in msg for msg in log_messages)
+    assert any("mismatch with v2 single=1, mismatch with v2 multiple=1 " in msg
+               and "missing-works=1, max-works-tie=0, failed-v2-gate=0" in msg
+               for msg in log_messages)
+    assert any("OpenAlex ID but no v2 survivor=1" in msg for msg in log_messages)
+    assert any("single author ID=7/9; unresolved=2" in msg for msg in log_messages)
 
 
 def test_ssn_hit_v2_does_not_take_max_works_outside_tukey_outliers(
@@ -629,6 +798,56 @@ def test_openalex_author_check_reuses_jsonl_cache(tmp_path: Path) -> None:
     assert result.query == query
     assert result.top_author_id == "A123"
     assert result.received_at_unix_usec == 111
+
+
+@pytest.mark.parametrize(
+    ("selected_author_ids", "top_author_id", "expected_match"),
+    [
+        ((), "A200", False),
+        (("A100", "A200"), "A200", True),
+        (("A100", "A300"), "A200", False),
+        (("A100", "A200"), None, False),
+    ],
+)
+def test_openalex_author_check_tuple_reuses_existing_search_and_log(
+    tmp_path: Path,
+    selected_author_ids: tuple[str, ...],
+    top_author_id: str | None,
+    expected_match: bool,
+) -> None:
+    response = requests.Response()
+    response.status_code = HTTPStatus.OK
+    response._content = json.dumps(
+        {"results": ([{"id": f"https://openalex.org/{top_author_id}"}]
+                     if top_author_id is not None else [])}
+    ).encode("utf-8")
+    log_path = tmp_path / "openalex.jsonl"
+
+    with patch.object(requests, "get", return_value=response) as request_get:
+        fetched = check_openalex_author(
+            source_key="Ada Lovelace",
+            first_name="Ada",
+            last_name="Lovelace",
+            selected_author_id=selected_author_ids,
+            log_path=log_path,
+            api_key="test-key",
+        )
+        reused = check_openalex_author(
+            source_key="Ada Lovelace",
+            first_name="Ada",
+            last_name="Lovelace",
+            selected_author_id=selected_author_ids,
+            log_path=log_path,
+            api_key="test-key",
+        )
+
+    request_get.assert_called_once()
+    assert fetched.reused is False
+    assert reused.reused is True
+    assert fetched.selected_author_id == reused.selected_author_id == selected_author_ids
+    assert fetched.top_author_id == reused.top_author_id == top_author_id
+    assert fetched.matched is reused.matched is expected_match
+    assert len(log_path.read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_openalex_author_check_appends_response_and_parses_mismatch(tmp_path: Path) -> None:

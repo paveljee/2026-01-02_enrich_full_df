@@ -10,12 +10,12 @@ import pandas as pd
 from ..helpers.context import PipelineContext, StepResult
 from ..helpers.data_models import RegisteredResource
 from ..helpers.docx_parse import parse_docx_tables_and_notes
-from ..helpers.duckdb_utils import (
+from ..helpers.duckdb_utils import register_frame
+from ..helpers.name_matching import docx_match_condition_sql, docx_name_norm_sql
+from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
     materialize_innerdicts_from_rows_table,
-    register_frame,
 )
-from ..helpers.name_matching import docx_match_condition_sql, docx_name_norm_sql
 from ..helpers.procedures import DocxMatchProcedure
 from ..helpers.schema import (
     DOCX_INNERDICT_TABLE,

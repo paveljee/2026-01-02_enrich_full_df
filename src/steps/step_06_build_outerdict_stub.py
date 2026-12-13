@@ -6,8 +6,9 @@ import duckdb
 import pandas as pd
 
 from ..helpers.context import PipelineContext, StepResult
-from ..helpers.data_models import NameKey, OuterDict
+from ..helpers.data_models import OuterDict
 from ..helpers.duckdb_utils import register_frame
+from ..helpers.outerdict_utils import distinct_nonempty_name_keys
 from ..helpers.schema import (
     OUTERDICT_EXCLUDED_NAME_VIEW,
     OUTERDICT_EXCLUDED_STUB_TABLE,
@@ -163,20 +164,7 @@ def run(context: PipelineContext) -> StepResult:
             f"{OUTERDICT_EXCLUDED_STUB_TABLE} / {OUTERDICT_EXCLUDED_NAME_VIEW}."
         )
 
-    names_df = conn.execute(
-        f"""
-        SELECT DISTINCT "{KTP_FIRST_NAME_COL}", "{KTP_LAST_NAME_COL}"
-        FROM {SAMPLES_WITH_NAMES_VIEW}
-        """
-    ).df()
-    names_df = names_df.dropna(subset=[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL])
-    names_df = names_df[(names_df[KTP_FIRST_NAME_COL] != "") & (names_df[KTP_LAST_NAME_COL] != "")]
-    name_keys = [
-        NameKey(first_name=first, last_name=last)
-        for first, last in names_df[[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL]].itertuples(
-            index=False, name=None
-        )
-    ]
+    name_keys = distinct_nonempty_name_keys(conn, SAMPLES_WITH_NAMES_VIEW)
     outer_dict = OuterDict.from_name_keys(name_keys)
     context.outer_dict = outer_dict
     outer_dict_excluded = OuterDict(

@@ -65,7 +65,7 @@ class _OpenAlexNonOKResponse(RuntimeError):
 @dataclass(frozen=True)
 class OpenAlexAuthorCheckResult:
     source_key: str
-    selected_author_id: str
+    selected_author_id: str | tuple[str, ...]
     query: str
     response_code: int | None
     top_author_id: str | None
@@ -436,10 +436,18 @@ def _api_key_from_env(env_path: Path) -> str:
     return api_key
 
 
+def _matches_selected_author_id(
+    top_author_id: str | None, selected_author_id: str | tuple[str, ...]
+) -> bool:
+    if isinstance(selected_author_id, str):
+        return top_author_id == selected_author_id
+    return top_author_id is not None and top_author_id in selected_author_id
+
+
 def _result_from_record(
     *,
     source_key: str,
-    selected_author_id: str,
+    selected_author_id: str | tuple[str, ...],
     query: str,
     record: HttpRequestLogRecord,
     reused: bool,
@@ -453,7 +461,7 @@ def _result_from_record(
         query=query,
         response_code=record.response_code,
         top_author_id=top_author_id,
-        matched=top_author_id == selected_author_id,
+        matched=_matches_selected_author_id(top_author_id, selected_author_id),
         reused=reused,
         received_at_unix_usec=record.received_at_unix_usec,
         duration_usec=record.duration_usec,
@@ -489,7 +497,7 @@ def check_openalex_author(
     source_key: str,
     first_name: str,
     last_name: str,
-    selected_author_id: str,
+    selected_author_id: str | tuple[str, ...],
     log_path: Path | None = None,
     env_path: Path = Path(".env"),
     api_key: str | None = None,
@@ -533,7 +541,7 @@ def check_openalex_author(
     assert response_body is not None  # type safety - HttpRequestLogRecord v1
     assert duration_usec is not None  # type safety - HttpRequestLogRecord v1
     top_author_id = parse_openalex_top_author_id(response_body)
-    matched = top_author_id == selected_author_id
+    matched = _matches_selected_author_id(top_author_id, selected_author_id)
     append_http_request_log_record(log_path=resolved_log_path, record=record)
     return OpenAlexAuthorCheckResult(
         source_key=source_key,
