@@ -22,6 +22,18 @@ def _normalize_hcr_header(name: str) -> str:
     return "hcr." + name.replace(" ", "_").replace(":", "")
 
 
+def _cast_population_source_columns_to_string(
+    df: pd.DataFrame,
+    *,
+    row_col: str,
+    population_index_col: str,
+) -> None:
+    for col in df.columns:
+        if col in {row_col, population_index_col}:
+            continue
+        df[col] = df[col].astype("string")
+
+
 def _build_population_table(
     conn: duckdb.DuckDBPyConnection,
     resources: dict[str, RegisteredResource],
@@ -44,10 +56,11 @@ def _build_population_table(
         df[row_col] = df[row_col] + 2
         df[filename_col] = path.name
         df[population_index_col] = range(counter, counter + len(df))
-        for col in df.columns:
-            if col in {row_col, population_index_col}:
-                continue
-            df[col] = df[col].astype("string")
+        _cast_population_source_columns_to_string(
+            df,
+            row_col=row_col,
+            population_index_col=population_index_col,
+        )
         counter += len(df)
         result = conn.execute(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
