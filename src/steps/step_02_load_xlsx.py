@@ -85,6 +85,7 @@ def _build_population_table(
 
             register_frame(conn, "population_frame", df)
             conn.execute(f"INSERT INTO {table_name} SELECT * FROM population_frame")
+            conn.execute("DROP TABLE IF EXISTS population_frame")
         else:
             register_frame(conn, table_name, df)
 
