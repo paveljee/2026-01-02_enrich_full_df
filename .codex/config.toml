@@ -16,9 +16,9 @@
 # options below.
 # ======================================
 
-# OpenAI Codex (v 0.163.0)
-model = "gpt-6-sol"
-model_reasoning_effort = "xhigh"
+# OpenAI Codex (v 0.175.0)
+model = "gpt-6-luna"
+model_reasoning_effort = "high"
 model_reasoning_summary = "detailed"
 personality = "none"
 web_search = "disabled"
