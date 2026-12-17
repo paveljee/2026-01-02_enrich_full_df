@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Callable, Final
 
@@ -13,6 +14,10 @@ Last modified (introduction): February 24, 2026
 Date of report: {}
 """
 
+DRAW_PILOT_PREFIX = "pilot."
+VALID_DRAW_NUMBER_PATTERN: Final[str] = (
+    rf"^(?:{re.escape(DRAW_PILOT_PREFIX)})?[0-9]+$"
+)
 HCR_XLSX_KEY_PREFIX = "hcr_xlsx_"
 MANUAL_EXTRACTIONS_DOCX_KEY_PREFIX = "ri_"
 KTP_AUTHOR_DETAILS_UNNEST_KEY = "ktp_author_details_unnest"

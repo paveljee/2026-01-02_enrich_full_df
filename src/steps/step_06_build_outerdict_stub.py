@@ -8,7 +8,15 @@ import pandas as pd
 from ..helpers.context import PipelineContext, StepResult
 from ..helpers.data_models import OuterDict
 from ..helpers.duckdb_utils import register_frame
-from ..helpers.outerdict_utils import distinct_nonempty_name_keys
+from ..helpers.outerdict_utils import (
+    archived_outerdict_message,
+    draw_order_sql,
+    excluded_name_condition_sql,
+    more_excluded_message,
+    ordered_sample_name_keys,
+    ordered_sample_name_pairs_sql,
+    outerdict_keys_message,
+)
 from ..helpers.schema import (
     OUTERDICT_EXCLUDED_NAME_VIEW,
     OUTERDICT_EXCLUDED_STUB_TABLE,
@@ -48,6 +56,7 @@ def run(context: PipelineContext) -> StepResult:
         }
         return json.dumps(payload, sort_keys=True)
 
+    draw_order = ", ".join(draw_order_sql(f'"{DRAW_LABEL}"'))
     excluded_rows_df = conn.execute(
         f"""
         SELECT
@@ -57,44 +66,20 @@ def run(context: PipelineContext) -> StepResult:
             "{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
             "{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}"
         FROM {SAMPLES_WITH_NAMES_VIEW}
-        WHERE "{KTP_FIRST_NAME_COL}" IS NULL
-           OR "{KTP_LAST_NAME_COL}" IS NULL
-           OR "{KTP_FIRST_NAME_COL}" = ''
-           OR "{KTP_LAST_NAME_COL}" = ''
-        ORDER BY
-            CASE
-                WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
-                WHEN TRY_CAST("{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
-                ELSE 2
-            END,
-            COALESCE(
-                CASE
-                    WHEN starts_with(CAST("{DRAW_LABEL}" AS VARCHAR), 'pilot.')
-                        THEN TRY_CAST(split_part(CAST("{DRAW_LABEL}" AS VARCHAR), '.', 2) AS BIGINT)
-                    WHEN TRY_CAST("{DRAW_LABEL}" AS BIGINT) IS NOT NULL
-                        THEN CAST("{DRAW_LABEL}" AS BIGINT)
-                    ELSE NULL
-                END,
-                999999999
-            ),
-            CAST("{DRAW_LABEL}" AS VARCHAR),
+        WHERE {excluded_name_condition_sql(
+            f'"{KTP_FIRST_NAME_COL}"',
+            f'"{KTP_LAST_NAME_COL}"',
+        )}
+        ORDER BY {draw_order},
             "{KTP_FILENAME_COL}",
             "{KTP_FRAGMENT_COL}"
         """
     ).df()
     excluded_name_rows = len(excluded_rows_df)
-    excluded_name_pairs = (
-        len(excluded_rows_df[[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL]].drop_duplicates())
-        if excluded_name_rows
-        else 0
-    )
-    excluded_pairs_df = (
-        excluded_rows_df[[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL]]
-        .drop_duplicates()
-        .reset_index(drop=True)
-        if excluded_name_rows
-        else pd.DataFrame(columns=[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL])
-    )
+    excluded_pairs = conn.execute(
+        ordered_sample_name_pairs_sql(excluded=True)
+    ).fetchall()
+    excluded_name_pairs = len(excluded_pairs)
     if excluded_name_rows:
         log(
             "Exclude null/empty names before OuterDict key build: "
@@ -119,21 +104,14 @@ def run(context: PipelineContext) -> StepResult:
                 f"last={_fmt_name_part(row_map[KTP_LAST_NAME_COL])}"
             )
         if excluded_name_rows > max_logged_rows:
-            log(f"...and {excluded_name_rows - max_logged_rows} more excluded row(s).")
+            log(more_excluded_message(excluded_name_rows - max_logged_rows, "row"))
 
     excluded_stub_df = pd.DataFrame(
         {
             KTP_NAMEKEY_COL: [
-                _name_key_json(first, last)
-                for first, last in (
-                    excluded_pairs_df[[KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL]].itertuples(
-                        index=False, name=None
-                    )
-                )
+                _name_key_json(first, last) for first, last in excluded_pairs
             ],
-            KTP_INNERDICT_JSONLINES_COL: [
-                "" for _ in range(len(excluded_pairs_df))
-            ],
+            KTP_INNERDICT_JSONLINES_COL: [""] * excluded_name_pairs,
         }
     )
     register_frame(conn, "outerdict_excluded_stub_frame", excluded_stub_df)
@@ -159,12 +137,14 @@ def run(context: PipelineContext) -> StepResult:
     )
     if excluded_name_pairs:
         log(
-            "Archive excluded-name OuterDict stub: "
-            f"{excluded_name_pairs} key(s) in "
-            f"{OUTERDICT_EXCLUDED_STUB_TABLE} / {OUTERDICT_EXCLUDED_NAME_VIEW}."
+            archived_outerdict_message(
+                "excluded-name OuterDict stub",
+                excluded_name_pairs,
+                f"{OUTERDICT_EXCLUDED_STUB_TABLE} / {OUTERDICT_EXCLUDED_NAME_VIEW}",
+            )
         )
 
-    name_keys = distinct_nonempty_name_keys(conn, SAMPLES_WITH_NAMES_VIEW)
+    name_keys = ordered_sample_name_keys(conn)
     outer_dict = OuterDict.from_name_keys(name_keys)
     context.outer_dict = outer_dict
     outer_dict_excluded = OuterDict(
@@ -203,7 +183,7 @@ def run(context: PipelineContext) -> StepResult:
     return StepResult(
         step_id=STEP_BUILD_OUTERDICT,
         artifacts={"outer_dict": outer_dict, "outer_dict_excluded": outer_dict_excluded},
-        messages=[f"OuterDict keys: {len(name_keys)}"],
+        messages=[outerdict_keys_message(len(name_keys))],
         diagnostics=[
             f"Unique name keys: {len(name_keys)}",
             f"Excluded null/empty-name rows: {excluded_name_rows}",
