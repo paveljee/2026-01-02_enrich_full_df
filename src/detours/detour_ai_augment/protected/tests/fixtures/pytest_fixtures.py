@@ -136,7 +136,7 @@ def source_population(path: Path, release_map: Path) -> None:
                     NameKey.from_json_key(EXCLUDED_NAMEKEY) if index == 274
                     else NameKey(first_name=f"Case {index:03}", last_name="Startup")
                 )
-                draws = (str(index), f"extra-{index}") if index < 5 else (str(index),)
+                draws = (str(index), f"pilot.{index + 1}") if index < 5 else (str(index),)
                 rows = []
                 for draw in draws:
                     writer.writerow((draw, batch))

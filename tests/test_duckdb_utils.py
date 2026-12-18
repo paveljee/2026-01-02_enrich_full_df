@@ -15,6 +15,7 @@ from src.helpers.outerdict_utils import (
     draw_order_sql,
     draw_sort_ctes_sql,
     draw_sort_order_by_sql,
+    split_draw_labels,
 )
 from src.helpers.vars import VALID_DRAW_NUMBER_PATTERN
 
@@ -184,6 +185,12 @@ def test_draw_order_clause_keeps_null_draws_last() -> None:
             f"ORDER BY {order}"
         ).fetchall()
     assert rows == [("pilot.1",), ("2",), (None,)]
+
+
+def test_split_draw_labels_validates_and_splits_combined_labels() -> None:
+    assert split_draw_labels("1, pilot.2") == ("1", "pilot.2")
+    with pytest.raises(ValueError, match="^Invalid draw:"):
+        split_draw_labels("1, extra-2")
 
 
 def test_regex_rejected_draws_raise_exact_duckdb_exception() -> None:

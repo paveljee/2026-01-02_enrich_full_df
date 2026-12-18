@@ -141,6 +141,24 @@ def test_build_cards_orders_multiple_draw_labels_by_shared_draw_policy() -> None
     assert "Draw #pilot.2, pilot.10, 2, 10 of 10" in card
 
 
+def test_build_cards_splits_combined_draw_labels_before_sorting() -> None:
+    name_key = NameKey(first_name="Ada", last_name="Lovelace")
+    outer = OuterDict.from_name_keys([name_key])
+    outer.add_inner(
+        name_key,
+        InnerDict.from_mapping({DRAW_LABEL: "1, pilot.2"}, DummyProcedure()),
+    )
+
+    card = next(iter(build_cards(
+        outer,
+        total_draws=10,
+        intro="Introduction",
+        excluded_cols=set(),
+    ).values()))
+
+    assert "Draw #pilot.2, 1 of 10" in card
+
+
 def test_build_cards_field_renderer_can_replace_missing_values_and_omit_fields() -> None:
     name_key = NameKey(first_name="Ada", last_name="Lovelace")
     inner = InnerDict.from_mapping(

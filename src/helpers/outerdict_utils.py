@@ -158,6 +158,16 @@ def draw_order_key(draw: str | None) -> tuple[int, int, str]:
     return (0 if pilot else 1, numeric_value, draw)
 
 
+def split_draw_labels(value: str) -> tuple[str, ...]:
+    """Split a comma-space joined draw label and validate each scalar label."""
+    labels = tuple(value.split(", "))
+    if any(not label for label in labels):
+        raise ValueError(f"{_DRAW_ERROR_PREFIX}{value}")
+    for label in labels:
+        draw_order_key(label)
+    return labels
+
+
 # JavaScript counterpart of draw_order_sql for downstream use: it applies the
 # same ordering to individual draws. It also accepts draw lists joined by ", ",
 # sorts each list by draw order, and compares the resulting sequences.
@@ -373,6 +383,7 @@ __all__ = [
     "draw_sort_order_by_sql",
     "DRAW_COMPARATOR",
     "draw_order_key",
+    "split_draw_labels",
     "draw_order_sql",
     "draw_order_clause_sql",
     "distinct_nonempty_name_keys",

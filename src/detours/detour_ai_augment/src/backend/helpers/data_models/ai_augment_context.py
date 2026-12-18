@@ -44,7 +44,7 @@ from src.detours.detour_ai_augment.protected.src.shared import pydantic_diagnost
 from src.helpers.architecture import FrozenStrictModel, implements
 from src.helpers.data_models import InnerDict, MatchingProcedure, NameKey
 from src.helpers.duckdb_utils import duckdb_quote_identifier
-from src.helpers.outerdict_utils import draw_order_key
+from src.helpers.outerdict_utils import draw_order_key, split_draw_labels
 from src.helpers.procedures import (
     DocxMatchProcedure,
     ParquetMatchProcedure,
@@ -231,7 +231,7 @@ def _namekeys_and_draws(
                 if draw_number is not None:
                     draw_text = str(draw_number).strip()
                     if draw_text:
-                        namekey_draws.add(draw_text)
+                        namekey_draws.update(split_draw_labels(draw_text))
     return {
         namekey: (
             name_key,
