@@ -14,6 +14,8 @@ from ..helpers.duckdb_utils import register_frame
 from ..helpers.name_matching import docx_match_condition_sql, docx_name_norm_sql
 from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
     materialize_innerdicts_from_rows_table,
 )
 from ..helpers.procedures import DocxMatchProcedure
@@ -51,7 +53,6 @@ from ..helpers.vars import (
     RIGHT_NAME_COL,
     STEP_MATCH_DOCX,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
 
 def normalize_docx_column_name(column: str) -> str:
@@ -220,7 +221,10 @@ def run(context: PipelineContext) -> StepResult:
         )
         ,
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
-        SELECT * EXCLUDE (row_draw_group, row_draw_num, source_draw_group, source_draw_num)
+        SELECT * EXCLUDE (
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
+        )
         FROM ranked
         ORDER BY
             {draw_sort_order_by_sql(
@@ -254,7 +258,10 @@ def run(context: PipelineContext) -> StepResult:
             WHERE "{KTP_FILENAME_COL}" IS NOT NULL
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
-        SELECT * EXCLUDE (row_draw_group, row_draw_num, source_draw_group, source_draw_num)
+        SELECT * EXCLUDE (
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
+        )
         FROM ranked
         ORDER BY
             {draw_sort_order_by_sql(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 from typing import Final
 
 import duckdb
@@ -21,6 +23,7 @@ from .vars import (
 )
 
 _DRAW_ERROR_PREFIX: Final[str] = "Invalid draw: "
+_MAX_DRAW_NUMBER: Final[int] = 2**63 - 1
 
 
 def outerdict_keys_message(key_count: int) -> str:
@@ -47,7 +50,8 @@ def draw_order_sql(draw: str) -> tuple[str, str, str]:
     Build SQL expressions for sorting draw values.
 
     Sort `pilot.*` draws first (by numeric suffix), followed by numeric
-    draws (by numeric value). Add no support for invalid draws.
+    draws (by numeric value); SQL NULL sorts last. Add no support for 
+    invalid draws.
 
     The returned expressions define three ascending ORDER BY keys:
         pilot_clause:   0 for pilot draws, 1 for numeric draws.
@@ -68,7 +72,8 @@ def draw_order_sql(draw: str) -> tuple[str, str, str]:
 
     draw_as_varchar = f"CAST({draw} AS VARCHAR)"
     pilot_clause = (
-        f"CASE WHEN starts_with({draw_as_varchar}, '{DRAW_PILOT_PREFIX}') THEN 0 "
+        f"CASE WHEN {draw} IS NULL THEN 3 "
+        f"WHEN starts_with({draw_as_varchar}, '{DRAW_PILOT_PREFIX}') THEN 0 "
         f"ELSE 1 END"
     )
     numeric_text = (
@@ -77,7 +82,8 @@ def draw_order_sql(draw: str) -> tuple[str, str, str]:
         f"ELSE {draw_as_varchar} END"
     )
     numeric_clause = (
-        f"CASE WHEN COALESCE(regexp_full_match({draw_as_varchar}, "
+        f"CASE WHEN {draw} IS NULL THEN NULL "
+        f"WHEN COALESCE(regexp_full_match({draw_as_varchar}, "
         f"'{VALID_DRAW_NUMBER_PATTERN}'), FALSE) "
         f"AND TRY_CAST({numeric_text} AS BIGINT) IS NOT NULL "
         f"THEN CAST({numeric_text} AS BIGINT) "
@@ -87,12 +93,16 @@ def draw_order_sql(draw: str) -> tuple[str, str, str]:
     return pilot_clause, numeric_clause, draw_as_varchar
 
 
+def draw_order_clause_sql(draw: str) -> str:
+    return ", ".join(f"{part} NULLS LAST" for part in draw_order_sql(draw))
+
+
 def ordered_sample_name_pairs_sql(*, excluded: bool = False) -> str:
     first = f'"{KTP_FIRST_NAME_COL}"'
     last = f'"{KTP_LAST_NAME_COL}"'
     invalid = excluded_name_condition_sql(first, last)
     predicate = f"({invalid})" if excluded else f"NOT ({invalid})"
-    draw_order = ", ".join(draw_order_sql(f'"{DRAW_LABEL}"'))
+    draw_order = draw_order_clause_sql(f'"{DRAW_LABEL}"')
     return f"""
         SELECT {first}, {last}
         FROM {SAMPLES_WITH_NAMES_VIEW}
@@ -125,6 +135,121 @@ def distinct_nonempty_name_keys(
         """
     ).fetchall()
     return [NameKey(first_name=first, last_name=last) for first, last in rows]
+
+
+def draw_order_key(draw: str | None) -> tuple[int, int, str]:
+    """Python counterpart to ``draw_order_sql`` for one in-memory draw label.
+
+    Use this key when Python must sort scalar draw labels with the same order as
+    SQL: pilot labels first, then numeric labels, each by numeric value and
+    original text; ``None`` sorts last. Invalid non-null labels raise
+    ``ValueError``. Use ``draw_order_sql``/``draw_order_clause_sql`` for SQL
+    relations and ``DRAW_COMPARATOR`` for comma-joined draw lists in the grid.
+    """
+    if draw is None:
+        return (3, 0, "")
+    if re.fullmatch(VALID_DRAW_NUMBER_PATTERN, draw) is None:
+        raise ValueError(f"{_DRAW_ERROR_PREFIX}{draw}")
+    pilot = draw.startswith(DRAW_PILOT_PREFIX)
+    numeric_text = draw.removeprefix(DRAW_PILOT_PREFIX) if pilot else draw
+    numeric_value = int(numeric_text)
+    if numeric_value > _MAX_DRAW_NUMBER:
+        raise ValueError(f"{_DRAW_ERROR_PREFIX}{draw}")
+    return (0 if pilot else 1, numeric_value, draw)
+
+
+# JavaScript counterpart of draw_order_sql for downstream use: it applies the
+# same ordering to individual draws. It also accepts draw lists joined by ", ",
+# sorts each list by draw order, and compares the resulting sequences.
+DRAW_COMPARATOR: Final[str] = (
+    r"""(valueA, valueB) => {
+        const pilotPrefix = """
+    + json.dumps(DRAW_PILOT_PREFIX)
+    + r""";
+        const invalidDrawPrefix = """
+    + json.dumps(_DRAW_ERROR_PREFIX)
+    + r""";
+        const validDraw = new RegExp("""
+    + json.dumps(VALID_DRAW_NUMBER_PATTERN)
+    + r""");
+        const invalidDraw = value => new Error(invalidDrawPrefix + String(value));
+        const drawKey = (raw, value) => {
+            const match = validDraw.exec(raw);
+            if (!match || match[0] !== raw) throw invalidDraw(value);
+            const pilot = raw.startsWith(pilotPrefix);
+            const numericText = pilot ? raw.slice(pilotPrefix.length) : raw;
+            const numeric = BigInt(numericText);
+            if (BigInt.asIntN(64, numeric) !== numeric) throw invalidDraw(value);
+            return [pilot ? 0 : 1, numeric, raw];
+        };
+        const compareDraws = (left, right) => {
+            if (left[0] !== right[0]) return left[0] - right[0];
+            if (left[1] < right[1]) return -1;
+            if (left[1] > right[1]) return 1;
+            if (left[2] < right[2]) return -1;
+            if (left[2] > right[2]) return 1;
+            return 0;
+        };
+        const keys = value => {
+            if (value == null) return null;
+            const draws = String(value).split(', ');
+            if (draws.some(draw => !draw)) throw invalidDraw(value);
+            return draws.map(draw => drawKey(draw, value)).sort(compareDraws);
+        };
+        const left = keys(valueA);
+        const right = keys(valueB);
+        if (left === null) return right === null ? 0 : 1;
+        if (right === null) return -1;
+        for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+            const result = compareDraws(left[index], right[index]);
+            if (result) return result;
+        }
+        return left.length - right.length;
+    }"""
+)
+
+
+def draw_sort_ctes_sql(*, draw_col: str, source_key_col: str) -> str:
+    draw = f'b."{draw_col}"'
+    pilot_order, numeric_order, text_order = draw_order_sql(draw)
+    return f"""
+        row_ranked AS (
+            SELECT
+                b.*,
+                {pilot_order} AS row_draw_group,
+                {numeric_order} AS row_draw_num,
+                {text_order} AS row_draw_text
+            FROM base b
+        ),
+        ranked AS (
+            SELECT
+                rr.*,
+                FIRST_VALUE(rr.row_draw_group) OVER source_draw_order AS source_draw_group,
+                FIRST_VALUE(rr.row_draw_num) OVER source_draw_order AS source_draw_num,
+                FIRST_VALUE(rr.row_draw_text) OVER source_draw_order AS source_draw_text
+            FROM row_ranked rr
+            WINDOW source_draw_order AS (
+                PARTITION BY rr."{source_key_col}"
+                ORDER BY rr.row_draw_group,
+                         rr.row_draw_num NULLS LAST,
+                         rr.row_draw_text NULLS LAST
+            )
+        )
+    """
+
+
+def draw_sort_order_by_sql(*, source_key_col: str, filename_col: str, fragment_col: str) -> str:
+    return f"""
+            source_draw_group,
+            source_draw_num NULLS LAST,
+            source_draw_text NULLS LAST,
+            "{source_key_col}",
+            row_draw_group,
+            row_draw_num NULLS LAST,
+            row_draw_text NULLS LAST,
+            "{filename_col}",
+            "{fragment_col}"
+    """
 
 
 def materialize_innerdicts_from_rows_table(
@@ -244,7 +369,12 @@ __all__ = [
     "excluded_name_condition_sql",
     "ordered_sample_name_keys",
     "ordered_sample_name_pairs_sql",
+    "draw_sort_ctes_sql",
+    "draw_sort_order_by_sql",
+    "DRAW_COMPARATOR",
+    "draw_order_key",
     "draw_order_sql",
+    "draw_order_clause_sql",
     "distinct_nonempty_name_keys",
     "materialize_innerdicts_from_rows_table",
     "append_innerdicts_from_jsonlines_table",

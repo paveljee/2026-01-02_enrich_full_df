@@ -7,6 +7,7 @@ import pandas as pd
 from ..helpers.config import SampleDrawSpec
 from ..helpers.context import PipelineContext, StepResult
 from ..helpers.duckdb_utils import register_frame
+from ..helpers.outerdict_utils import draw_order_clause_sql
 from ..helpers.schema import (
     POPULATION_ECON_TABLE,
     POPULATION_NAMES_TABLE,
@@ -17,6 +18,7 @@ from ..helpers.schema import (
 )
 from ..helpers.vars import (
     DRAW_LABEL,
+    DRAW_PILOT_PREFIX,
     HCR_CATEGORY_COL,
     HCR_FIRST_NAME_COL,
     HCR_LAST_NAME_COL,
@@ -239,7 +241,7 @@ def run(context: PipelineContext) -> StepResult:
             [HCR_FIRST_NAME_COL, HCR_LAST_NAME_COL, HCR_CATEGORY_COL]
         ].apply(tuple, axis=1).map(order_map)
         pilot_df = pilot_df.sort_values("__order").drop(columns="__order")
-        pilot_df[DRAW_LABEL] = "pilot." + (
+        pilot_df[DRAW_LABEL] = DRAW_PILOT_PREFIX + (
             pilot_df.reset_index(drop=True).index + 1
         ).astype(str)
         _append_samples(conn, pilot_df[[KTP_FILENAME_COL, KTP_FRAGMENT_COL, DRAW_LABEL]])
@@ -275,6 +277,8 @@ def run(context: PipelineContext) -> StepResult:
     ]
     select_expr = ", ".join(part for part in select_parts if part)
 
+    draw_order = draw_order_clause_sql(f's."{DRAW_LABEL}"')
+
     conn.execute(
         f"""
         CREATE OR REPLACE VIEW {SAMPLES_VIEW} AS
@@ -287,20 +291,7 @@ def run(context: PipelineContext) -> StepResult:
           ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
         JOIN {POPULATION_ECON_TABLE} e
           ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"
-        ORDER BY
-            CASE
-                WHEN starts_with(s."{DRAW_LABEL}", 'pilot.') THEN 0
-                WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
-                ELSE 2
-            END,
-            CASE
-                WHEN starts_with(s."{DRAW_LABEL}", 'pilot.')
-                    THEN TRY_CAST(split_part(s."{DRAW_LABEL}", '.', 2) AS BIGINT)
-                WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL
-                    THEN CAST(s."{DRAW_LABEL}" AS BIGINT)
-                ELSE NULL
-            END,
-            s."{DRAW_LABEL}"
+        ORDER BY {draw_order}
         """
     )
 

@@ -6,6 +6,8 @@ from ..helpers.context import PipelineContext, StepResult
 from ..helpers.name_matching import xlsx_match_sql
 from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
     materialize_innerdicts_from_rows_table,
 )
 from ..helpers.procedures import XlsxMatchProcedure
@@ -49,7 +51,7 @@ from ..helpers.vars import (
     KTP_XLSX_MATCH_RULE_V2,
     STEP_MATCH_XLSX,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql, hcr_excluded_columns
+from .shared import hcr_excluded_columns
 
 
 def run(context: PipelineContext) -> StepResult:
@@ -185,7 +187,10 @@ def run(context: PipelineContext) -> StepResult:
         ){match_sql.extra_ctes},
         {base_ctes_sql},
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
-        SELECT * EXCLUDE (row_draw_group, row_draw_num, source_draw_group, source_draw_num)
+        SELECT * EXCLUDE (
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
+        )
         FROM ranked
         ORDER BY
             {draw_sort_order_by_sql(
@@ -219,7 +224,10 @@ def run(context: PipelineContext) -> StepResult:
             WHERE "{KTP_FILENAME_COL}" IS NOT NULL
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
-        SELECT * EXCLUDE (row_draw_group, row_draw_num, source_draw_group, source_draw_num)
+        SELECT * EXCLUDE (
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
+        )
         FROM ranked
         ORDER BY
             {draw_sort_order_by_sql(

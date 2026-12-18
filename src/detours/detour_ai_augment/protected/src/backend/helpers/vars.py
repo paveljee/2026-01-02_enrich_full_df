@@ -264,9 +264,6 @@ EXPECTED_SOURCE_RESEARCHERS = (
     EXPECTED_ELIGIBLE_RESEARCHERS + EXPECTED_INELIGIBLE_RESEARCHERS
 )
 EXPECTED_MULTIDRAW_SOURCE_RESEARCHERS = 5
-DRAW_PILOT_PREFIX = "pilot."
-DRAW_SORT_PART = re.compile(r"\d+|\D+")
-
 CONFIG_FILENAME = "config_ai_augment.json"
 MAP_SUBSET_0_TO_BATCH_KEY = "map_subset_0_to_batch"
 REPLAY_LOG_KEY = "detour_ai_augment_backend_api_replay_log"

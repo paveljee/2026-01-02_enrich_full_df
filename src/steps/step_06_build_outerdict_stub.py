@@ -10,7 +10,7 @@ from ..helpers.data_models import OuterDict
 from ..helpers.duckdb_utils import register_frame
 from ..helpers.outerdict_utils import (
     archived_outerdict_message,
-    draw_order_sql,
+    draw_order_clause_sql,
     excluded_name_condition_sql,
     more_excluded_message,
     ordered_sample_name_keys,
@@ -56,7 +56,7 @@ def run(context: PipelineContext) -> StepResult:
         }
         return json.dumps(payload, sort_keys=True)
 
-    draw_order = ", ".join(draw_order_sql(f'"{DRAW_LABEL}"'))
+    draw_order = draw_order_clause_sql(f'"{DRAW_LABEL}"')
     excluded_rows_df = conn.execute(
         f"""
         SELECT

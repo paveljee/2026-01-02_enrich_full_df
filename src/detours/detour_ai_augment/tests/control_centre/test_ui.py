@@ -572,6 +572,24 @@ def cached_source_population_row() -> AiAugmentSingularOuterDict:
     return researcher(cohort=AiAugmentCohort.GROUND_TRUTH)
 
 
+def test_researcher_draw_numbers_use_shared_draw_order() -> None:
+    source = researcher()
+    template = source.xlsx_innerdicts[0].data
+    ordered_draws = source.model_copy(
+        update={
+            "xlsx_innerdicts": tuple(
+                InnerDict.from_mapping(
+                    {**template, DRAW_LABEL: draw},
+                    XlsxMatchProcedure(),
+                )
+                for draw in ("10", "pilot.10", "2", "pilot.2")
+            )
+        }
+    )
+
+    assert ordered_draws.draw_numbers == ("pilot.2", "pilot.10", "2", "10")
+
+
 def queued_run(
     run_id: UUID | None = None,
     *,

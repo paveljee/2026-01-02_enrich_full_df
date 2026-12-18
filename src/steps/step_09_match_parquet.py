@@ -33,6 +33,9 @@ from ..helpers.openalex import (
 from ..helpers.outerdict_utils import (
     append_innerdicts_from_jsonlines_table,
     distinct_nonempty_name_keys,
+    draw_order_clause_sql,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
     materialize_innerdicts_from_rows_table,
 )
 from ..helpers.parquet_utils import normalize_parquet_column_name, parquet_columns, parquet_filename
@@ -142,7 +145,6 @@ from ..helpers.vars import (
     TOP_K_WORKS,
     SsnHitV3DecisionReason,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
 
 def _create_parquet_table(
@@ -1600,6 +1602,7 @@ def run(context: PipelineContext) -> StepResult:
         hit_rule_version=ssn_hit_rule_version,
         table_alias="m",
     )
+    source_draw_order = draw_order_clause_sql(f's."{DRAW_LABEL}"')
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT, "Create author-level output table")
     log_tag(
@@ -1620,27 +1623,7 @@ def run(context: PipelineContext) -> StepResult:
                     s."{DRAW_LABEL}" AS "{DRAW_LABEL}",
                     ROW_NUMBER() OVER (
                         PARTITION BY nk."{KTP_NAMEKEY_COL}"
-                        ORDER BY
-                            CASE
-                                WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
-                                WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
-                                WHEN s."{DRAW_LABEL}" IS NULL
-                                  OR trim(CAST(s."{DRAW_LABEL}" AS VARCHAR)) = '' THEN 3
-                                ELSE 2
-                            END,
-                            COALESCE(
-                                CASE
-                                    WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.')
-                                        THEN TRY_CAST(
-                                            split_part(CAST(s."{DRAW_LABEL}" AS VARCHAR), '.', 2)
-                                            AS BIGINT
-                                        )
-                                    WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL
-                                        THEN CAST(s."{DRAW_LABEL}" AS BIGINT)
-                                    ELSE NULL
-                                END,
-                                999999999
-                            )
+                        ORDER BY {source_draw_order}
                     ) AS draw_rank
                 FROM {OUTERDICT_NAME_VIEW} nk
                 LEFT JOIN {SAMPLES_WITH_NAMES_VIEW} s
@@ -2041,7 +2024,8 @@ def run(context: PipelineContext) -> StepResult:
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
         SELECT * EXCLUDE (
-            row_draw_group, row_draw_num, source_draw_group, source_draw_num
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
         )
         FROM ranked
         ORDER BY
@@ -2092,7 +2076,8 @@ def run(context: PipelineContext) -> StepResult:
         ),
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
         SELECT * EXCLUDE (
-            row_draw_group, row_draw_num, source_draw_group, source_draw_num
+            row_draw_group, row_draw_num, row_draw_text,
+            source_draw_group, source_draw_num, source_draw_text
         )
         FROM ranked
         ORDER BY

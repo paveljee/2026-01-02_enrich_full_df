@@ -34,34 +34,6 @@ class AgGrid:
     EVENT_DATA: Final = "data"
     GET_ROW_ID_TEMPLATE: Final = "params => params.data.{row_id_field}"
 
-    DRAW_COMPARATOR: Final = r"""(valueA, valueB) => {
-        const key = value => {
-            const raw = String(value || '').split(',')[0].trim().toLowerCase();
-            const pilot = raw.startsWith('pilot.');
-            const body = pilot ? raw.slice('pilot.'.length) : raw;
-            const group = pilot ? 0 : (/^\d+$/.test(raw) ? 1 : (raw ? 2 : 3));
-            const parts = (body.match(/\d+|\D+/g) || []).map(
-                part => /^\d+$/.test(part) ? [0, Number(part)] : [1, part]
-            );
-            return [group, parts, raw];
-        };
-        const compare = (left, right) => {
-            if (left[0] !== right[0]) return left[0] - right[0];
-            const length = Math.max(left[1].length, right[1].length);
-            for (let index = 0; index < length; index += 1) {
-                if (index >= left[1].length) return -1;
-                if (index >= right[1].length) return 1;
-                if (left[1][index][0] !== right[1][index][0]) {
-                    return left[1][index][0] - right[1][index][0];
-                }
-                if (left[1][index][1] < right[1][index][1]) return -1;
-                if (left[1][index][1] > right[1][index][1]) return 1;
-            }
-            return left[2].localeCompare(right[2]);
-        };
-        return compare(key(valueA), key(valueB));
-    }"""
-
     @classmethod
     def column(
         cls,

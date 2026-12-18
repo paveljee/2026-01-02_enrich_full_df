@@ -27,6 +27,7 @@ from src.helpers.data_models import (
     NameKey,
     OuterDict,
 )
+from src.helpers.outerdict_utils import draw_order_key
 from src.helpers.procedures import (
     DocxMatchProcedure,
     ParquetMatchProcedure,
@@ -94,16 +95,19 @@ class AiAugmentSingularOuterDict(FrozenStrictModel):
     @property
     def draw_numbers(self) -> tuple[str, ...]:
         return tuple(
-            sorted({
-                str(value).strip()
-                for innerdict in (
-                    *self.xlsx_innerdicts,
-                    *self.ssn_innerdicts,
-                    *self.docx_innerdicts,
-                )
-                if (value := innerdict.data.get(DRAW_LABEL)) is not None
-                and str(value).strip()
-            })
+            sorted(
+                {
+                    str(value).strip()
+                    for innerdict in (
+                        *self.xlsx_innerdicts,
+                        *self.ssn_innerdicts,
+                        *self.docx_innerdicts,
+                    )
+                    if (value := innerdict.data.get(DRAW_LABEL)) is not None
+                    and str(value).strip()
+                },
+                key=draw_order_key,
+            )
         )
 
     @property

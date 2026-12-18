@@ -16,6 +16,7 @@ import pandas as pd
 from lxml import etree
 
 from .data_models import InnerDict, OuterDict
+from .outerdict_utils import draw_order_key
 from .vars import (
     DRAW_LABEL,
     IS_A_KTP_FILENAME_COLUMN,
@@ -107,7 +108,7 @@ def build_cards(
             draw_number = inner.data.get(DRAW_LABEL)
             if draw_number is not None and not pd.isna(draw_number):
                 draw_numbers.append(str(draw_number))
-        draw_numbers = sorted(set(draw_numbers))
+        draw_numbers = sorted(set(draw_numbers), key=draw_order_key)
         if draw_numbers:
             draw_label = ", ".join(draw_numbers)
             header = (

@@ -18,6 +18,11 @@ from ..helpers.duckdb_utils import (
     duckdb_quote_identifier,
     register_frame,
 )
+from ..helpers.outerdict_utils import (
+    draw_order_clause_sql,
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+)
 from ..helpers.schema import (
     CARD_PARTITION_REVIEW_ROWS_TABLE,
     CARD_PARTITION_REVIEW_VIEW,
@@ -92,7 +97,6 @@ from ..helpers.vars import (
     SSNAD_WORKS_COUNT_COL,
     STEP_BUILD_CARDS,
 )
-from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql
 
 CARD_PARTITION_FRAME_TABLE = "card_partition_frame"
 XLSX_REVIEW_SOURCE_TABLE = "card_partition_review_xlsx_source"
@@ -435,57 +439,14 @@ def _partition_value(state: CardPartitionRuleState) -> int:
     return KTP_PARTITION_DOCX_VALUE
 
 
-def _partition_priority(partition_value: int) -> int:
-    return {
-        KTP_PARTITION_XLSX_VALUE: 0,
-        KTP_PARTITION_SSN_VALUE: 1,
-        KTP_PARTITION_DOCX_VALUE: 2,
-        KTP_PARTITION_NO_RESOLUTION_VALUE: 3,
-    }.get(partition_value, 99)
-
-
-def _draw_sort_key(value: object | None) -> tuple[int, int, str]:
-    if value is None:
-        return (3, 999999999, "")
-    try:
-        if bool(pd.isna(value)):
-            return (3, 999999999, "")
-    except (TypeError, ValueError):
-        pass
-    raw = str(value).strip()
-    if not raw:
-        return (3, 999999999, "")
-    if raw.startswith("pilot."):
-        try:
-            return (0, int(raw.split(".", 1)[1]), raw)
-        except (IndexError, ValueError):
-            return (0, 999999999, raw)
-    try:
-        return (1, int(raw), raw)
-    except ValueError:
-        return (2, 999999999, raw)
-
-
-def _partition_sort_key(state: CardPartitionRuleState) -> tuple[Any, ...]:
-    partition_value = _partition_value(state)
-    sciscinet_tie_sort = 0 if state.xlsx_ok else 1
-    return (
-        _partition_priority(partition_value),
-        state.sciscinet_count if partition_value == KTP_PARTITION_SSN_VALUE else 0,
-        sciscinet_tie_sort if partition_value == KTP_PARTITION_SSN_VALUE else 0,
-        _draw_sort_key(state.draw_number),
-        state.source_key,
-    )
-
-
 def _partition_rows_df(
+    conn: duckdb.DuckDBPyConnection,
     selected_items: list[tuple[NameKey, tuple[InnerDict, ...]]],
     *,
     state_by_source_key: dict[str, CardPartitionRuleState],
     subset_mode: int,
 ) -> pd.DataFrame:
     states = [state_by_source_key[name_key.to_json_key()] for name_key, _ in selected_items]
-    states.sort(key=_partition_sort_key)
     columns = [
         KTP_NAMEKEY_COL,
         KTP_PARTITION_COL,
@@ -515,7 +476,38 @@ def _partition_rows_df(
         }
         for state in states
     ]
-    return pd.DataFrame(records, columns=columns)
+    draw_column = duckdb_quote_identifier(DRAW_LABEL)
+    draw_order = draw_order_clause_sql(draw_column)
+    partition_column = duckdb_quote_identifier(KTP_PARTITION_COL)
+    order = f"""
+        CASE {partition_column}
+            WHEN {KTP_PARTITION_XLSX_VALUE} THEN 0
+            WHEN {KTP_PARTITION_SSN_VALUE} THEN 1
+            WHEN {KTP_PARTITION_DOCX_VALUE} THEN 2
+            WHEN {KTP_PARTITION_NO_RESOLUTION_VALUE} THEN 3
+            ELSE 99
+        END,
+        CASE WHEN {partition_column} = {KTP_PARTITION_SSN_VALUE}
+            THEN "{KTP_PARTITION_FLAG_SSN_COUNT_COL}" ELSE 0 END,
+        CASE WHEN {partition_column} = {KTP_PARTITION_SSN_VALUE}
+            AND "{KTP_PARTITION_FLAG_XLSX_ANY_COL}"
+            AND NOT "{KTP_PARTITION_FLAG_XLSX_NON_EXACT_ANY_COL}"
+            THEN 0
+            WHEN {partition_column} = {KTP_PARTITION_SSN_VALUE} THEN 1
+            ELSE 0 END,
+        {draw_order},
+        "{KTP_NAMEKEY_COL}"
+    """
+    frame = pd.DataFrame(records, columns=columns)
+    if frame.empty:
+        return frame
+    ordered_rows = (
+        conn.from_df(frame.reset_index(names="_sort_row"))
+        .order(order)
+        .project("_sort_row")
+        .fetchall()
+    )
+    return frame.iloc[[row_index for (row_index,) in ordered_rows]].reset_index(drop=True)
 
 
 def _materialize_partition_table(
@@ -1169,6 +1161,7 @@ def run(context: PipelineContext) -> StepResult:
     if context.outer_dict is None:
         raise ValueError("OuterDict not initialized. Run build_outerdict first.")
     outer_dict = context.outer_dict
+    conn = context.conn
     subset_mode = int(getattr(context.config, "card_subset_mode", 0))
     if subset_mode not in CARD_BUILD_SUBSET_DESCRIPTIONS:
         raise ValueError(
@@ -1259,6 +1252,7 @@ def run(context: PipelineContext) -> StepResult:
     diagnostics: list[str] = []
     if subset_mode in CARD_PARTITION_ARTIFACT_MODES:
         partition_df = _partition_rows_df(
+            conn,
             subset_items,
             state_by_source_key=state_by_source_key,
             subset_mode=subset_mode,

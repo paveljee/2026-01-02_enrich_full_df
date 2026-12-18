@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from ..helpers.outerdict_utils import (
+    draw_sort_ctes_sql,
+    draw_sort_order_by_sql,
+)
 from ..helpers.vars import (
     HCR_FIRST_NAME_COL,
     HCR_LAST_NAME_COL,
@@ -24,56 +28,6 @@ def hcr_excluded_columns(population_columns: list[str]) -> set[str]:
         if col.startswith("hcr.") and "affiliation" in col.lower()
     )
     return excluded
-
-
-def draw_sort_ctes_sql(*, draw_col: str, source_key_col: str) -> str:
-    return f"""
-        row_ranked AS (
-            SELECT
-                b.*,
-                CASE
-                    WHEN starts_with(CAST(b."{draw_col}" AS VARCHAR), 'pilot.') THEN 0
-                    WHEN TRY_CAST(b."{draw_col}" AS BIGINT) IS NOT NULL THEN 1
-                    WHEN b."{draw_col}" IS NULL
-                      OR trim(CAST(b."{draw_col}" AS VARCHAR)) = '' THEN 3
-                    ELSE 2
-                END AS row_draw_group,
-                CASE
-                    WHEN starts_with(CAST(b."{draw_col}" AS VARCHAR), 'pilot.')
-                        THEN TRY_CAST(
-                            split_part(CAST(b."{draw_col}" AS VARCHAR), '.', 2) AS BIGINT
-                        )
-                    WHEN TRY_CAST(b."{draw_col}" AS BIGINT) IS NOT NULL
-                        THEN CAST(b."{draw_col}" AS BIGINT)
-                    ELSE NULL
-                END AS row_draw_num
-            FROM base b
-        ),
-        ranked AS (
-            SELECT
-                rr.*,
-                COALESCE(
-                    MIN(CASE WHEN rr.row_draw_group < 3 THEN rr.row_draw_group ELSE NULL END)
-                        OVER (PARTITION BY rr."{source_key_col}"),
-                    3
-                ) AS source_draw_group,
-                MIN(CASE WHEN rr.row_draw_group < 3 THEN rr.row_draw_num ELSE NULL END)
-                    OVER (PARTITION BY rr."{source_key_col}") AS source_draw_num
-            FROM row_ranked rr
-        )
-    """
-
-
-def draw_sort_order_by_sql(*, source_key_col: str, filename_col: str, fragment_col: str) -> str:
-    return f"""
-            source_draw_group,
-            source_draw_num NULLS LAST,
-            "{source_key_col}",
-            row_draw_group,
-            row_draw_num NULLS LAST,
-            "{filename_col}",
-            "{fragment_col}"
-    """
 
 
 __all__ = [

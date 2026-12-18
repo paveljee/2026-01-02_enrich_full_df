@@ -50,8 +50,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     DASHBOARD_SOCKET_PATH,
     DASHBOARD_SOCKET_PATH_ENV_NAME,
     DOCX_TO_AI_AUGMENT_COLUMNS,
-    DRAW_PILOT_PREFIX,
-    DRAW_SORT_PART,
     ETAG_HEADER,
     HTTP_GET_METHOD,
     HTTP_POST_METHOD,
@@ -133,6 +131,7 @@ from src.helpers.cards import (
     render_docx_bytes,
 )
 from src.helpers.data_models import InnerDict, NameKey
+from src.helpers.outerdict_utils import DRAW_COMPARATOR, draw_order_key
 from src.helpers.vars import (
     CARD_INTRODUCTION,
     DRAW_LABEL,
@@ -314,36 +313,16 @@ def emit_log(prefix: str, message: str) -> None:
     print(f"{prefix} {message}", flush=True)
 
 
-def natural_sort_tokens(value: str) -> tuple[tuple[int, int | str], ...]:
-    return tuple(
-        (0, int(part)) if part.isdigit() else (1, part.casefold())
-        for part in DRAW_SORT_PART.findall(value)
-    )
-
-
-def draw_sort_key(
-    value: str,
-) -> tuple[int, tuple[tuple[int, int | str], ...], str]:
-    raw = value.strip()
-    normalized = raw.casefold()
-    if normalized.startswith(DRAW_PILOT_PREFIX):
-        return (0, natural_sort_tokens(normalized.removeprefix(DRAW_PILOT_PREFIX)), normalized)
-    if raw:
-        group = 1 if raw.isdigit() else 2
-        return (group, natural_sort_tokens(normalized), normalized)
-    return (3, (), normalized)
-
-
 def researcher_sort_key(
     researcher: _Researcher,
 ) -> tuple[
-    tuple[tuple[int, tuple[tuple[int, int | str], ...], str], ...],
+    tuple[tuple[int, int, str], ...],
     str,
     str,
     str,
 ]:
     return (
-        tuple(draw_sort_key(draw) for draw in researcher.draw_numbers),
+        tuple(draw_order_key(draw) for draw in researcher.draw_numbers),
         researcher.namekey.first_name.casefold(),
         researcher.namekey.last_name.casefold(),
         researcher.namekey.to_json_key(),
@@ -2984,7 +2963,7 @@ class _ControlCentrePage:
                 field=GRID_DRAW_FIELD,
                 header=DRAW_LABEL,
                 width=GRID_DRAW_COLUMN_WIDTH,
-                comparator=AgGrid.DRAW_COMPARATOR,
+                comparator=DRAW_COMPARATOR,
             ),
             AgGrid.column(
                 field=GRID_FIRST_NAME_FIELD,
