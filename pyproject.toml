@@ -1420,20 +1420,32 @@ from pathlib import Path
 import duckdb
 import requests
 
-from src.helpers import openalex as ox
-from src.helpers.data_models import (
-    HttpRequestLogRecord, NameKey, append_http_request_log_record, redact_http_request_log_query,
+import src.helpers.openalex as ox
+from src.helpers.data_models.http_request_log import (
+    HttpRequestLogRecord, append_http_request_log_record, redact_http_request_log_query,
 )
-from src.helpers.procedures import XlsxMatchProcedure, ParquetMatchProcedure
-from src.helpers.schema import XLSX_INNERDICT_TABLE, PARQUET_INNERDICT_TABLE
+from src.helpers.data_models.outerdict import NameKey
+from src.helpers.data_models.sourcekey import FragmentType
+from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
 from src.helpers.files import file_sha256
-from src.helpers.vars import (
-    DRAW_LABEL, KTP_FILENAME_COL, KTP_FRAGMENT_COL, KTP_FRAGMENT_TYPE_COL,
-    KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, KTP_INNERDICT_JSONLINES_COL, KTP_NAMEKEY_COL,
+from src.helpers.procedures import ParquetMatchProcedure, XlsxMatchProcedure
+from src.helpers.schema import (
+    DOCX_INNERDICT_TABLE, OUTERDICT_STUB_TABLE, PARQUET_INNERDICT_TABLE,
+    PARQUET_LEGACY_ROWS_INNERDICT_TABLE, POPULATION_NAMES_TABLE, POPULATION_TABLE,
+    REGISTERED_RESOURCES_TABLE, SAMPLES_WITH_NAMES_VIEW, XLSX_INNERDICT_TABLE,
 )
-from src.detours.detour_ai_augment.src.backend.helpers.data_models import ai_augment_context as ctx
+from src.helpers.vars import (
+    DRAW_LABEL, KTP_FILENAME_COL, KTP_FIRST_NAME_COL, KTP_FRAGMENT_COL, KTP_FRAGMENT_TYPE_COL,
+    KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, KTP_INNERDICT_JSONLINES_COL, KTP_LAST_NAME_COL,
+    KTP_NAMEKEY_COL, OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
+)
+import src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_context as ctx
+from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (
+    AiAugmentSingularOuterDict,
+)
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    MAP_SUBSET_0_TO_BATCH_KEY, REPLAY_LOG_KEY, AiAugmentCohort,
+    DRAW_PILOT_PREFIX, HTTP_GET_METHOD, MAP_SUBSET_0_TO_BATCH_KEY, REPLAY_LOG_KEY,
+    AiAugmentCohort, AiAugmentIneligibilityCategory as Category,
 )
 
 BASE = Path("config_ai_augment_prod_20261125.json")
@@ -1453,6 +1465,15 @@ DONOR = "23ec79ce41357ddfe1ebfe11e110f22b875bd533d760eb5954de24c81606a7e2"
 DRAFT = Path("tmp/manual_outerdict_mask_20261218.json")
 REPORT = Path("tmp/review_20261218.tsv")
 FROZEN = Path("data/ai_augment/resolved_singular_outerdicts_20261218.jsonl")
+
+# Step 10 in b01f73b, not the Step 6 excluded-name stub.
+OUTERDICT_MASK_EXCLUDED_TABLE = "outerdict_mask_excluded"
+SAMPLES_SQL = f"""
+    SELECT {quote(KTP_FILENAME_COL)}, {quote(KTP_FRAGMENT_COL)}, {quote(DRAW_LABEL)},
+           {quote(KTP_FIRST_NAME_COL)}, {quote(KTP_LAST_NAME_COL)}
+    FROM {SAMPLES_WITH_NAMES_VIEW}
+"""
+REGISTRY_SQL = f"SELECT resource_name, resource_hash FROM {REGISTERED_RESOURCES_TABLE}"
 
 
 def require(ok, message):
@@ -1514,24 +1535,27 @@ def sample_inputs(config):
         base = ctx._derive_ai_augment_singular_outerdicts(conn, batches, sample_seed=config["sample_seed"])
         # to recap, population_names is ktp first, last, and pop index;
         # LENGTH(NULL) returns NULL, and WHERE retains only conditions 
-        # evaluating to TRUE, so this is equivalent to step 6's exclude.
+        # evaluating to TRUE, so this is equivalent to step 6 exclude.
         # gpt the smarty introduced some variability so paveljee spent
         # some more time on this, thanks gpt.
-        pairs = conn.execute("""
-            SELECT DISTINCT "ktp.first_name", "ktp.last_name" FROM population_names
-            WHERE length("ktp.first_name") > 0 AND length("ktp.last_name") > 0
+        pairs = conn.execute(f"""
+            SELECT DISTINCT {quote(KTP_FIRST_NAME_COL)}, {quote(KTP_LAST_NAME_COL)}
+            FROM {POPULATION_NAMES_TABLE}
+            WHERE length({quote(KTP_FIRST_NAME_COL)}) > 0 AND length({quote(KTP_LAST_NAME_COL)}) > 0
         """).fetchall()
         # samples_with_names is the terminal view from step 5: 
         # has sourcekey, namekey, and draw number
-        sample = conn.execute("SELECT * FROM samples_with_names").fetchall()
-        registry = set(conn.execute("SELECT resource_name, resource_hash FROM registered_resources").fetchall())
+        sample = conn.execute(SAMPLES_SQL).fetchall()
+        registry = set(conn.execute(REGISTRY_SQL).fetchall())
     # all 19786 pop keys sorted by ord code point
     population = sorted(NameKey(first_name=f, last_name=l).to_json_key() for f, l in pairs)
-    category = ctx.AiAugmentIneligibilityCategory
-    categories = {category.STAGING_PARTITION_2, category.STAGING_PARTITION_4_XLSX_NON_EXACT,
-                  category.STAGING_PARTITION_4_MULTIPLE_SSN}
+    categories = {
+        Category.STAGING_PARTITION_2,
+        Category.STAGING_PARTITION_4_XLSX_NON_EXACT,
+        Category.STAGING_PARTITION_4_MULTIPLE_SSN,
+    }
     # only the 29 batch - naturally limited to sample only
-    # because other namekeys wouldn't have a category defined
+    # because other namekeys would not have a category defined
     targets = {b.namekey.to_json_key(): b for b in base if b.ai_augment_ineligibility_category in categories}
     require(len(population) == 19786 and len(sample) == 310 and targets.keys() <= set(population),
             "Unexpected population or missing targets")
@@ -1548,7 +1572,7 @@ def sample_inputs(config):
 
 def top_id(record):
     require((record.schema_version, record.method, record.scheme, record.host, record.path) ==
-            (KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, "GET", ox.OPENALEX_SCHEME, ox.OPENALEX_HOST,
+            (KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, HTTP_GET_METHOD, ox.OPENALEX_SCHEME, ox.OPENALEX_HOST,
              ox.OPENALEX_AUTHOR_SEARCH_PATH), "Unexpected HTTP record")
     require(record.response_code == 200, f"OpenAlex HTTP {record.response_code}; resume collect later")
     results = json.loads(record.response_body)["results"]
@@ -1608,9 +1632,10 @@ def mask_ids(mask, targets):
     require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
     result = {}
     for key, rows in mask.items():
-        author = rows[0][KTP_FRAGMENT_COL]["author_id"]
+        author = rows[0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value]
         require(rows == [{KTP_FILENAME_COL: "manual_outerdict_mask.json",
-                          KTP_FRAGMENT_COL: {"type": "author_id", "author_id": author}}]
+                          KTP_FRAGMENT_COL: {"type": FragmentType.AUTHOR_ID.value,
+                                             FragmentType.AUTHOR_ID.value: author}}]
                 and (author == "" or re.fullmatch("A[0-9]+", author)), f"Invalid mask: {key}")
         result[key] = author
     return result
@@ -1627,7 +1652,7 @@ def proposed_mask(mask, targets, ids):
         elif author:
             require(author == ids[key], f"Vetted ID changed for {key}: {author} vs {ids[key]}")
         else:
-            mask[key][0][KTP_FRAGMENT_COL]["author_id"] = ids[key] or ""
+            mask[key][0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value] = ids[key] or ""
     return original
 
 
@@ -1640,8 +1665,8 @@ def load_rows(conn, table, procedure, keys):
     if not keys:
         return {}
     rows = conn.execute(f"""
-        SELECT "{KTP_NAMEKEY_COL}", "{KTP_INNERDICT_JSONLINES_COL}" FROM {table}
-        WHERE "{KTP_NAMEKEY_COL}" IN (SELECT unnest(?))
+        SELECT {quote(KTP_NAMEKEY_COL)}, {quote(KTP_INNERDICT_JSONLINES_COL)} FROM {table}
+        WHERE {quote(KTP_NAMEKEY_COL)} IN (SELECT unnest(?))
     """, [sorted(keys)]).fetchall()
     require(len(rows) == len(keys), f"Missing or duplicate {table} keys")
     return {k: ctx._innerdict_json_rows(data, table_name=table, namekey=NameKey.from_json_key(k),
@@ -1649,17 +1674,16 @@ def load_rows(conn, table, procedure, keys):
 
 
 def donor_rows(conn, sample, registry, ids, approved):
-    from src.helpers.schema import PARQUET_LEGACY_ROWS_INNERDICT_TABLE
-
-    counts = conn.execute("""
-        SELECT (SELECT count(*) FROM population), (SELECT count(*) FROM outerdict_stub),
-               (SELECT count(*) FROM outerdict_mask_excluded), (SELECT count(*) FROM docx_innerdicts)
+    counts = conn.execute(f"""
+        SELECT (SELECT count(*) FROM {POPULATION_TABLE}), (SELECT count(*) FROM {OUTERDICT_STUB_TABLE}),
+               (SELECT count(*) FROM {OUTERDICT_MASK_EXCLUDED_TABLE}), (SELECT count(*) FROM {DOCX_INNERDICT_TABLE})
     """).fetchone()
     require(counts == (59665, 19786, 4060, 543), f"Unexpected donor: {counts}")
-    registered = set(conn.execute("SELECT resource_name, resource_hash FROM registered_resources").fetchall())
+    registered = set(conn.execute(REGISTRY_SQL).fetchall())
     different = {name for name, digest in registry ^ registered}
     require(len(registered) == len(registry) == 34 and different == {
-        "openalex_author_search_log.jsonl", "openalex_paper_title_log.jsonl", "openalex_paper_titles.parquet"
+        ox.openalex_author_search_log_path().name, ox.openalex_paper_title_log_path().name,
+        OPENALEX_PAPER_TITLE_PARQUET_FILENAME
     }, f"Unexpected resource differences: {different}")
     print("Pinned source/donor resource differences:", sorted(registry ^ registered))
 
@@ -1668,19 +1692,16 @@ def donor_rows(conn, sample, registry, ids, approved):
     order = {}
     wanted = set(approved.values()) - {""}
     remaining = set(sample)
-    draws = conn.execute("""
-        SELECT "ktp.filename", "ktp.fragment", "ktp.draw_number", "ktp.first_name", "ktp.last_name"
-        FROM samples_with_names
-    """).fetchall()
+    draws = conn.execute(SAMPLES_SQL).fetchall()
     require(len(draws) == 59665, "Incomplete all-mode3 population")
     for filename, fragment, draw, first, last in draws:
-        if draw.startswith("pilot.") or int(draw) <= 300:
+        if draw.startswith(DRAW_PILOT_PREFIX) or int(draw) <= 300:
             remaining.remove((filename, fragment, draw, first, last))
         if first and last:
             key = NameKey(first_name=first, last_name=last).to_json_key()
             order[key] = min(order.get(key, draw), draw, key=ctx._draw_sort_key)
             if approved.get(key, ids[key]) in wanted:
-                origins[key].append((filename, "excel_row", fragment))
+                origins[key].append((filename, FragmentType.EXCEL_ROW.value, fragment))
     require(not remaining and order.keys() == ids.keys(), "Population or sample lineage mismatch")
     for k in sorted(order, key=lambda k: ctx._draw_sort_key(order[k])):
         author = approved.get(k, ids[k])
@@ -1691,9 +1712,9 @@ def donor_rows(conn, sample, registry, ids, approved):
                      {k for group in aliases.values() for k in group})
     # Search by fragment globally, including authors surviving only under another NameKey.
     hits = conn.execute(f"""
-        SELECT DISTINCT "{KTP_FRAGMENT_COL}", "{KTP_NAMEKEY_COL}"
+        SELECT DISTINCT {quote(KTP_FRAGMENT_COL)}, {quote(KTP_NAMEKEY_COL)}
         FROM {PARQUET_LEGACY_ROWS_INNERDICT_TABLE}
-        WHERE "{KTP_FRAGMENT_COL}" IN (SELECT unnest(?))
+        WHERE {quote(KTP_FRAGMENT_COL)} IN (SELECT unnest(?))
     """, [list(approved.values())]).fetchall()
     donors = defaultdict(list)
     for author, key in hits:
@@ -1731,8 +1752,8 @@ def collate(targets, ids, original, approved, sample, data):
                 })
         prior = set(map(source_key, b.xlsx_innerdicts))
         source, candidates = donors.get(k, ("MISSING", ()))
-        own = [r for r in b.ssn_innerdicts if source_key(r)[1:] == ("author_id", author)]
-        matches = own or [r for r in candidates if source_key(r)[1:] == ("author_id", author)]
+        own = [r for r in b.ssn_innerdicts if source_key(r)[1:] == (FragmentType.AUTHOR_ID.value, author)]
+        matches = own or [r for r in candidates if source_key(r)[1:] == (FragmentType.AUTHOR_ID.value, author)]
         reason = "manual" if original[k] else "OpenAlex" if author == ids[k] else "review override"
         report.append([b.draw_number, k, b.ai_augment_ineligibility_category.value,
                        original[k], ids[k], author, reason, len(b.ssn_innerdicts), bool(own),
@@ -1744,7 +1765,7 @@ def collate(targets, ids, original, approved, sample, data):
         require(len(matches) == 1, f"Ambiguous SSN evidence: {k}, {author}")
         ssn = matches[0].model_copy(update={"data": matches[0].data | {DRAW_LABEL: b.draw_number}})
         ordered = sorted(awards.values(), key=lambda r: (r.data[DRAW_LABEL] is None, source_key(r)))
-        resolved.append(ctx.AiAugmentSingularOuterDict(
+        resolved.append(AiAugmentSingularOuterDict(
             namekey=b.namekey, ai_augment_rnd=b.ai_augment_rnd, ai_augment_cohort=AiAugmentCohort.NO_GROUND_TRUTH,
             xlsx_innerdicts=tuple(ordered), docx_innerdicts=b.docx_innerdicts, ssn_innerdicts=(ssn,),
         ))
@@ -1784,7 +1805,7 @@ def prepare(operation, config, files, targets, ids, sample, registry):
 def freeze(config, files, targets, approved, resolved, mask_path):
     from hashlib import sha256
     from src.helpers.cards import build_cards
-    from src.helpers.data_models import OuterDict
+    from src.helpers.data_models.outerdict import OuterDict
     from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import CARD_EXCLUDED_COLUMNS
     from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (
         selected_card_outer_dict,
@@ -1797,8 +1818,8 @@ def freeze(config, files, targets, approved, resolved, mask_path):
     for b in resolved:
         k = b.namekey.to_json_key()
         lines.append(json.dumps(b.serialize(), ensure_ascii=True, separators=(",", ":")) + "\n")
-        frozen = ctx.AiAugmentSingularOuterDict.from_serialized(json.loads(lines[-1]))
-        require(source_key(frozen.ssn_innerdicts[0])[1:] == ("author_id", approved[k]), f"SSN mismatch: {k}")
+        frozen = AiAugmentSingularOuterDict.from_serialized(json.loads(lines[-1]))
+        require(source_key(frozen.ssn_innerdicts[0])[1:] == (FragmentType.AUTHOR_ID.value, approved[k]), f"SSN mismatch: {k}")
         expected = OuterDict(data={k: [*b.xlsx_innerdicts, *targets[k].docx_innerdicts, *b.ssn_innerdicts]})
         require(render(expected) == render(selected_card_outer_dict(frozen)), f"Card mismatch: {k}")
         print(b.draw_number, k)
