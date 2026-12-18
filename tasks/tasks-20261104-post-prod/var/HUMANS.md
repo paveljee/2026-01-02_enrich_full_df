@@ -6,8 +6,11 @@
 > I proceeded to task Codex with the solution. I took
 > the time to develop a prompt, which I will put below
 > under the "prompt" subheading. Before this, I only started
-> a new session and set the model to gpt-6.3-astra xhigh 
-> to maximize the odds of a propeer zero-shot solution.
+> a new session and set the model to gpt-6.3-astra xhigh
+> (which Codex later auto switched - I guess? - to high;
+> I then fluctuated between the two, making it xhigh if
+> I wanted even more diligence from the model) to 
+> maximize the odds of a propeer zero-shot solution.
 > Prior to the "prompt", I only sent one message:
 >
 > TASK_DIR="/home/moshi/2026-01-02_enrich_full_df/tasks/tasks-20261104-post-prod"

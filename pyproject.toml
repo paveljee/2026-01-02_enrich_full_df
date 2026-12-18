@@ -1407,7 +1407,7 @@ cwd = "."
 
 
 [tool.pixi.feature.detour-ai-augment.tasks.prepare-29]
-description = "Prepare the final 29 researchers: collect, review, freeze"
+description = "Prepare the final 29 researchers: collect, review"
 cmd = '''
 python -B -c '
 import csv
@@ -1415,6 +1415,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
+from http import HTTPStatus
 from pathlib import Path
 
 import duckdb
@@ -1443,13 +1444,15 @@ import src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_
 from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (
     AiAugmentSingularOuterDict,
 )
+from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_registered_resource import (
+    RESOURCE_DESCRIPTION_KEY, RESOURCE_PATH_KEY, RESOURCE_SHA256_KEY,
+)
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    DRAW_PILOT_PREFIX, HTTP_GET_METHOD, MAP_SUBSET_0_TO_BATCH_KEY, REPLAY_LOG_KEY,
+    DRAW_PILOT_PREFIX, HTTP_GET_METHOD, MAP_SUBSET_0_TO_BATCH_KEY, TEXT_ENCODING,
     AiAugmentCohort, AiAugmentIneligibilityCategory as Category,
 )
 
 BASE = Path("config_ai_augment_prod_20261125.json")
-PROD = Path("config_ai_augment_prod_20261218.json")
 REPL = Path("config.repl.json")
 MODE3 = Path("config.repl.all_mode3.json")
 HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"
@@ -1464,7 +1467,7 @@ SOURCE = "441ae9a896d021d5cd5ecce66b5aaaa318bfa2ff8ac469b1f5c34f9c3d148fae"
 DONOR = "23ec79ce41357ddfe1ebfe11e110f22b875bd533d760eb5954de24c81606a7e2"
 DRAFT = Path("tmp/manual_outerdict_mask_20261218.json")
 REPORT = Path("tmp/review_20261218.tsv")
-FROZEN = Path("data/ai_augment/resolved_singular_outerdicts_20261218.jsonl")
+AUTHOR_ID_PATTERN = re.compile("A[0-9]+")
 
 # Step 10 in b01f73b, not the Step 6 excluded-name stub.
 OUTERDICT_MASK_EXCLUDED_TABLE = "outerdict_mask_excluded"
@@ -1490,32 +1493,36 @@ def read_json(path):
     def unique(pairs):
         require(len(dict(pairs)) == len(pairs), f"Duplicate JSON key in {path}")
         return dict(pairs)
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return json.loads(path.read_text(encoding=TEXT_ENCODING), object_pairs_hook=unique)
 
 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".new")
-    with temporary.open("x", encoding="utf-8") as f:
+    with temporary.open("x", encoding=TEXT_ENCODING) as f:
         f.write(text)
     temporary.replace(path)
 
 
 def pin(key, path, desc):
-    entry = dict(path=str(path), sha256=file_sha256(path), desc=desc)
-    text = REPL.read_text(encoding="utf-8")
+    entry = {
+        RESOURCE_PATH_KEY: str(path),
+        RESOURCE_SHA256_KEY: file_sha256(path),
+        RESOURCE_DESCRIPTION_KEY: desc,
+    }
+    text = REPL.read_text(encoding=TEXT_ENCODING)
     files = json.loads(text)["files_config"]
     if key not in files:
         anchor = json.dumps("files_config") + ": {"
         block = json.dumps({key: entry}, indent=2)[2:-2]
         text = text.replace(anchor, anchor + "\n  " + block.replace("\n", "\n  ") + ",", 1)
     else:
-        text = text.replace(files[key]["sha256"], entry["sha256"], 1)
-        entry["path"] = files[key]["path"]
+        text = text.replace(files[key][RESOURCE_SHA256_KEY], entry[RESOURCE_SHA256_KEY], 1)
+        entry[RESOURCE_PATH_KEY] = files[key][RESOURCE_PATH_KEY]
     require(json.loads(text)["files_config"] == files | {key: entry}, "Config pin failure")
     if files.get(key) != entry:
         write(REPL, text)
-    print(key, entry["sha256"])
+    print(key, entry[RESOURCE_SHA256_KEY])
     return entry
 
 
@@ -1528,7 +1535,9 @@ def sample_inputs(config):
     """at entrypoint, this is launched with the 
     20261125 prod ai augment config."""
     resource = config["files_config"][MAP_SUBSET_0_TO_BATCH_KEY]
-    batches = ctx._load_release_batches(verify(Path(resource["path"]), resource["sha256"]))
+    batches = ctx._load_release_batches(
+        verify(Path(resource[RESOURCE_PATH_KEY]), resource[RESOURCE_SHA256_KEY])
+    )
     # load main DB (from 20261118 runs)
     with source_db(verify(HOST / config["db_file"], SOURCE)) as conn:  # see docstring
         # regular singular outerdicts as of 20261125 prod
@@ -1574,12 +1583,13 @@ def top_id(record):
     require((record.schema_version, record.method, record.scheme, record.host, record.path) ==
             (KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, HTTP_GET_METHOD, ox.OPENALEX_SCHEME, ox.OPENALEX_HOST,
              ox.OPENALEX_AUTHOR_SEARCH_PATH), "Unexpected HTTP record")
-    require(record.response_code == 200, f"OpenAlex HTTP {record.response_code}; resume collect later")
+    require(record.response_code == HTTPStatus.OK,
+            f"OpenAlex HTTP {record.response_code}; resume collect later")
     results = json.loads(record.response_body)["results"]
     if results == []:
         return None
     author = ox.parse_openalex_top_author_id(record.response_body)
-    require(author and re.fullmatch("A[0-9]+", author), "Malformed OpenAlex author result")
+    require(author and AUTHOR_ID_PATTERN.fullmatch(author), "Malformed OpenAlex author result")
     return author
 
 
@@ -1594,7 +1604,7 @@ def searches(keys, collect):
     cache = {}
     expected = set(queries.values())
     if LOG.exists():
-        with LOG.open(encoding="utf-8") as stream:
+        with LOG.open(encoding=TEXT_ENCODING) as stream:
             for number, line in enumerate(stream, 1):
                 record = HttpRequestLogRecord.model_validate_json(line)
                 require(line.endswith("\n") and record.query in expected and record.query not in cache,
@@ -1636,7 +1646,7 @@ def mask_ids(mask, targets):
         require(rows == [{KTP_FILENAME_COL: "manual_outerdict_mask.json",
                           KTP_FRAGMENT_COL: {"type": FragmentType.AUTHOR_ID.value,
                                              FragmentType.AUTHOR_ID.value: author}}]
-                and (author == "" or re.fullmatch("A[0-9]+", author)), f"Invalid mask: {key}")
+                and (author == "" or AUTHOR_ID_PATTERN.fullmatch(author)), f"Invalid mask: {key}")
         result[key] = author
     return result
 
@@ -1668,7 +1678,7 @@ def load_rows(conn, table, procedure, keys):
         SELECT {quote(KTP_NAMEKEY_COL)}, {quote(KTP_INNERDICT_JSONLINES_COL)} FROM {table}
         WHERE {quote(KTP_NAMEKEY_COL)} IN (SELECT unnest(?))
     """, [sorted(keys)]).fetchall()
-    require(len(rows) == len(keys), f"Missing or duplicate {table} keys")
+    require(Counter(key for key, _ in rows) == Counter(keys), f"Missing or duplicate {table} keys")
     return {k: ctx._innerdict_json_rows(data, table_name=table, namekey=NameKey.from_json_key(k),
                                        procedure=procedure) for k, data in rows}
 
@@ -1772,14 +1782,14 @@ def collate(targets, ids, original, approved, sample, data):
     return resolved, report
 
 
-def prepare(operation, config, files, targets, ids, sample, registry):
+def review(files, targets, ids, sample, registry):
     import io
     entry = files[MASK_KEY]
-    mask_path = verify(Path(entry["path"]), entry["sha256"])
+    mask_path = verify(Path(entry[RESOURCE_PATH_KEY]), entry[RESOURCE_SHA256_KEY])
     mask = read_json(mask_path)
-    require(entry["sha256"] == START, "Expected the six-ID starting mask")
+    require(entry[RESOURCE_SHA256_KEY] == START, "Expected the six-ID starting mask")
     original = proposed_mask(mask, targets, ids)
-    if operation == "review" and not DRAFT.exists():
+    if not DRAFT.exists():
         write(DRAFT, json.dumps(mask, ensure_ascii=False, indent=2) + "\n")
     approved = mask_ids(read_json(DRAFT), targets)
     require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
@@ -1793,59 +1803,19 @@ def prepare(operation, config, files, targets, ids, sample, registry):
     csv.writer(buffer, delimiter="\t", lineterminator="\n").writerows(report)
     text = buffer.getvalue()
     print(f"{len(resolved)}/29 resolved; draft: {DRAFT}; report: {REPORT}")
-    if operation == "review":
-        write(REPORT, text)
-        print("Review the report and draft. After any draft edits rerun review before freeze.")
-        return
-    require(len(resolved) == 29 and REPORT.read_text(encoding="utf-8") == text,
-            "Incomplete or changed review; rerun review")
-    freeze(config, files, targets, approved, resolved, mask_path)
-
-
-def freeze(config, files, targets, approved, resolved, mask_path):
-    from hashlib import sha256
-    from src.helpers.cards import build_cards
-    from src.helpers.data_models.outerdict import OuterDict
-    from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import CARD_EXCLUDED_COLUMNS
-    from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (
-        selected_card_outer_dict,
-    )
-
-    def render(outer):
-        return build_cards(outer, total_draws=config["total_draws"], intro="", excluded_cols=CARD_EXCLUDED_COLUMNS)
-
-    lines = []
-    for b in resolved:
-        k = b.namekey.to_json_key()
-        lines.append(json.dumps(b.serialize(), ensure_ascii=True, separators=(",", ":")) + "\n")
-        frozen = AiAugmentSingularOuterDict.from_serialized(json.loads(lines[-1]))
-        require(source_key(frozen.ssn_innerdicts[0])[1:] == (FragmentType.AUTHOR_ID.value, approved[k]), f"SSN mismatch: {k}")
-        expected = OuterDict(data={k: [*b.xlsx_innerdicts, *targets[k].docx_innerdicts, *b.ssn_innerdicts]})
-        require(render(expected) == render(selected_card_outer_dict(frozen)), f"Card mismatch: {k}")
-        print(b.draw_number, k)
-    require(not PROD.exists(), f"Will not overwrite {PROD}")
-    write(FROZEN, "".join(lines))
-    resources = config["files_config"]
-    resources[ctx.RESOLVED_29_KEY] = dict(path=str(FROZEN), sha256=file_sha256(FROZEN),
-                                         desc="Reviewed 29 researchers, 20261218")
-    ctx._apply_resolved_29(tuple(targets.values()), resources[ctx.RESOLVED_29_KEY])
-    resources[LOG_KEY] = files[LOG_KEY]
-    resources[REPLAY_LOG_KEY].update(path="./data/ai_augment/replay_log.jsonl", sha256=sha256(b"").hexdigest())
-    write(mask_path, DRAFT.read_text(encoding="utf-8"))
-    resources[MASK_KEY] = pin(MASK_KEY, mask_path, files[MASK_KEY]["desc"])
-    write(PROD, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    print(PROD, FROZEN, file_sha256(FROZEN))
+    write(REPORT, text)
+    print("Review the report and draft. After any draft edits rerun review before freeze.")
 
 
 def main(operation):  # entrypoint! gets argv[1:]
-    require(operation in {"collect", "review", "freeze"}, "Expected collect, review or freeze")
+    require(operation in {"collect", "review"}, "Expected collect or review")
     # read 20261125 prod ai augment config
     config = read_json(BASE)  # read_json is readonly
     # read inventory of hashes from main repl config
     files = read_json(REPL)["files_config"]
     targets, population, sample, registry = sample_inputs(config)  # see def
     if LOG_KEY in files:  # the new population OX author search log file
-        verify(LOG, files[LOG_KEY]["sha256"])  # require sha256 to match pinned
+        verify(LOG, files[LOG_KEY][RESOURCE_SHA256_KEY])  # require sha256 to match pinned
     # put target namekeys first
     outerdict_stub = dict.fromkeys([*targets, *population])  # full 19786
     # see def searches for the below
@@ -1854,7 +1824,7 @@ def main(operation):  # entrypoint! gets argv[1:]
         pin(LOG_KEY, LOG, "Population OpenAlex author searches, 20261218")
         return
     require(LOG_KEY in files, "Run collect first")
-    prepare(operation, config, files, targets, ids, sample, registry)
+    review(files, targets, ids, sample, registry)
 
 
 if __name__ == "__main__":
