@@ -570,7 +570,7 @@ depends-on = [
   { task = "test-detour-mode3-pgf-stats", environment = "default" },
   { task = "test-detour-mode0-econ-stats", environment = "detour-mode0-econ-stats" },
   { task = "test-detour-ai-augment", environment = "detour-ai-augment" },
-  { task = "test", args = ["src/detours/detour_match_ineligible_29/tests"], environment = "detour-ai-augment" },
+  { task = "test-detour-match-ineligible-29", environment = "detour-ai-augment" },
 ]
 
 [tool.pixi.tasks.pre-commit]
@@ -1413,6 +1413,11 @@ for category in sorted(old_categories.keys() | new_categories.keys() | {item.val
 """
 cwd = "."
 
+
+[tool.pixi.feature.detour-ai-augment.tasks.test-detour-match-ineligible-29]
+depends-on = [
+  { task = "test", args = ["src/detours/detour_match_ineligible_29/tests"], environment = "detour-ai-augment" },
+]
 
 [tool.pixi.feature.detour-ai-augment.tasks.prepare-29]
 description = "Prepare the final 29 researchers: collect, review"
