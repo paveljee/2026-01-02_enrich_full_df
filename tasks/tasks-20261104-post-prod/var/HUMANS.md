@@ -9,8 +9,16 @@
 > a new session and set the model to gpt-6.3-astra xhigh
 > (which Codex later auto switched - I guess? - to high;
 > I then fluctuated between the two, making it xhigh if
-> I wanted even more diligence from the model) to 
-> maximize the odds of a propeer zero-shot solution.
+> I wanted even more diligence from the model, or even
+> going back to gpt-6-luna high whe I felt was enough;
+> but then again I went back to astra xhigh because 
+> I realized that luna brought me to complete code 
+> degradation very fast, and I had to reset and redo
+> with astra - the difference after reverting back
+> to astra felt unimaginable; keeping astra xhigh
+> as long as usage allows); to maximize the odds of
+> a propeer zero-shot solution.
+>
 > Prior to the "prompt", I only sent one message:
 >
 > TASK_DIR="/home/moshi/2026-01-02_enrich_full_df/tasks/tasks-20261104-post-prod"

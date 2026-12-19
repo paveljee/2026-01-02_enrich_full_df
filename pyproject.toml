@@ -62,6 +62,7 @@ norecursedirs = [
     "logs",  # includes copied diagnostic/test artifact bundles
     "tests/test_detours",  # can run via `pixi run test tests/test_detours`
     "src/detours/detour_ai_augment/tests",
+    "src/detours/detour_match_ineligible_29/tests",
     "src/detours/detour_ai_augment/protected/tests",
     # never testing sample deploy here as it's not part of codebase
     "src/detours/detour_ai_augment/protected/src/llm_inference_api/sample_deploy",
@@ -108,9 +109,10 @@ python_version = "3.14"
 ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
-# AI augment detour has its own strict mypy config
+# These detours have their own strict mypy configs.
 exclude = [
     "src/detours/detour_ai_augment/",
+    "src/detours/detour_match_ineligible_29/",
 ]
 
 # ==================
@@ -208,11 +210,16 @@ cwd = "."
 cmd = "mypy --config-file src/detours/detour_ai_augment/mypy.ini src/detours/detour_ai_augment"
 cwd = "."
 
+[tool.pixi.tasks.mypy-detour-match-ineligible-29]
+cmd = "mypy --config-file src/detours/detour_match_ineligible_29/mypy.ini src/detours/detour_match_ineligible_29"
+cwd = "."
+
 [tool.pixi.tasks.lint]
 depends-on = [
   { task = "ruff", environment = "default" },
   { task = "mypy", environment = "default" },
   { task = "mypy-detour-ai-augment", environment = "detour-ai-augment" },
+  { task = "mypy-detour-match-ineligible-29", environment = "detour-ai-augment" },
 ]
 
 # ====================================
@@ -563,6 +570,7 @@ depends-on = [
   { task = "test-detour-mode3-pgf-stats", environment = "default" },
   { task = "test-detour-mode0-econ-stats", environment = "detour-mode0-econ-stats" },
   { task = "test-detour-ai-augment", environment = "detour-ai-augment" },
+  { task = "test", args = ["src/detours/detour_match_ineligible_29/tests"], environment = "detour-ai-augment" },
 ]
 
 [tool.pixi.tasks.pre-commit]
@@ -1408,429 +1416,7 @@ cwd = "."
 
 [tool.pixi.feature.detour-ai-augment.tasks.prepare-29]
 description = "Prepare the final 29 researchers: collect, review"
-cmd = '''
-python -B -c '
-import csv
-import json
-import re
-import sys
-from collections import Counter, defaultdict
-from http import HTTPStatus
-from pathlib import Path
-
-import duckdb
-import requests
-
-import src.helpers.openalex as ox
-from src.helpers.data_models.http_request_log import (
-    HttpRequestLogRecord, append_http_request_log_record, redact_http_request_log_query,
-)
-from src.helpers.data_models.outerdict import NameKey
-from src.helpers.data_models.sourcekey import FragmentType
-from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
-from src.helpers.files import file_sha256
-from src.helpers.procedures import ParquetMatchProcedure, XlsxMatchProcedure
-from src.helpers.schema import (
-    DOCX_INNERDICT_TABLE, OUTERDICT_STUB_TABLE, PARQUET_INNERDICT_TABLE,
-    PARQUET_LEGACY_ROWS_INNERDICT_TABLE, POPULATION_NAMES_TABLE, POPULATION_TABLE,
-    REGISTERED_RESOURCES_TABLE, SAMPLES_WITH_NAMES_VIEW, XLSX_INNERDICT_TABLE,
-)
-from src.helpers.vars import (
-    DRAW_LABEL, KTP_FILENAME_COL, KTP_FIRST_NAME_COL, KTP_FRAGMENT_COL, KTP_FRAGMENT_TYPE_COL,
-    KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, KTP_INNERDICT_JSONLINES_COL, KTP_LAST_NAME_COL,
-    KTP_NAMEKEY_COL, OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
-)
-import src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_context as ctx
-from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (
-    AiAugmentSingularOuterDict,
-)
-from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_registered_resource import (
-    RESOURCE_DESCRIPTION_KEY, RESOURCE_PATH_KEY, RESOURCE_SHA256_KEY,
-)
-from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    DRAW_PILOT_PREFIX, HTTP_GET_METHOD, MAP_SUBSET_0_TO_BATCH_KEY, TEXT_ENCODING,
-    AiAugmentCohort, AiAugmentIneligibilityCategory as Category,
-)
-
-BASE = Path("config_ai_augment_prod_20261125.json")
-REPL = Path("config.repl.json")
-MODE3 = Path("config.repl.all_mode3.json")
-HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"
-LOG = Path("data/openalex_author_search_log_population_20261218.jsonl")
-LOG_KEY = "openalex_author_search_log_population"
-MASK_KEY = "manual_outerdict_mask"
-# current manual_outerdict_mask
-START = "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e"
-# main DB from 2026-01-02_enrich_full_df_20261118
-SOURCE = "441ae9a896d021d5cd5ecce66b5aaaa318bfa2ff8ac469b1f5c34f9c3d148fae"
-# established all mode3 DB
-DONOR = "23ec79ce41357ddfe1ebfe11e110f22b875bd533d760eb5954de24c81606a7e2"
-DRAFT = Path("tmp/manual_outerdict_mask_20261218.json")
-REPORT = Path("tmp/review_20261218.tsv")
-AUTHOR_ID_PATTERN = re.compile("A[0-9]+")
-
-# Step 10 in b01f73b, not the Step 6 excluded-name stub.
-OUTERDICT_MASK_EXCLUDED_TABLE = "outerdict_mask_excluded"
-SAMPLES_SQL = f"""
-    SELECT {quote(KTP_FILENAME_COL)}, {quote(KTP_FRAGMENT_COL)}, {quote(DRAW_LABEL)},
-           {quote(KTP_FIRST_NAME_COL)}, {quote(KTP_LAST_NAME_COL)}
-    FROM {SAMPLES_WITH_NAMES_VIEW}
-"""
-REGISTRY_SQL = f"SELECT resource_name, resource_hash FROM {REGISTERED_RESOURCES_TABLE}"
-
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def verify(path, expected):
-    require(file_sha256(path) == expected, f"SHA-256 mismatch: {path}")
-    return path
-
-
-def read_json(path):
-    def unique(pairs):
-        require(len(dict(pairs)) == len(pairs), f"Duplicate JSON key in {path}")
-        return dict(pairs)
-    return json.loads(path.read_text(encoding=TEXT_ENCODING), object_pairs_hook=unique)
-
-
-def write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".new")
-    with temporary.open("x", encoding=TEXT_ENCODING) as f:
-        f.write(text)
-    temporary.replace(path)
-
-
-def pin(key, path, desc):
-    entry = {
-        RESOURCE_PATH_KEY: str(path),
-        RESOURCE_SHA256_KEY: file_sha256(path),
-        RESOURCE_DESCRIPTION_KEY: desc,
-    }
-    text = REPL.read_text(encoding=TEXT_ENCODING)
-    files = json.loads(text)["files_config"]
-    if key not in files:
-        anchor = json.dumps("files_config") + ": {"
-        block = json.dumps({key: entry}, indent=2)[2:-2]
-        text = text.replace(anchor, anchor + "\n  " + block.replace("\n", "\n  ") + ",", 1)
-    else:
-        text = text.replace(files[key][RESOURCE_SHA256_KEY], entry[RESOURCE_SHA256_KEY], 1)
-        entry[RESOURCE_PATH_KEY] = files[key][RESOURCE_PATH_KEY]
-    require(json.loads(text)["files_config"] == files | {key: entry}, "Config pin failure")
-    if files.get(key) != entry:
-        write(REPL, text)
-    print(key, entry[RESOURCE_SHA256_KEY])
-    return entry
-
-
-def source_db(path):
-    """is readonly and mindful of resources"""
-    return duckdb.connect(str(path), read_only=True, config={"threads": 1, "memory_limit": "128MB"})
-
-
-def sample_inputs(config):
-    """at entrypoint, this is launched with the 
-    20261125 prod ai augment config."""
-    resource = config["files_config"][MAP_SUBSET_0_TO_BATCH_KEY]
-    batches = ctx._load_release_batches(
-        verify(Path(resource[RESOURCE_PATH_KEY]), resource[RESOURCE_SHA256_KEY])
-    )
-    # load main DB (from 20261118 runs)
-    with source_db(verify(HOST / config["db_file"], SOURCE)) as conn:  # see docstring
-        # regular singular outerdicts as of 20261125 prod
-        base = ctx._derive_ai_augment_singular_outerdicts(conn, batches, sample_seed=config["sample_seed"])
-        # to recap, population_names is ktp first, last, and pop index;
-        # LENGTH(NULL) returns NULL, and WHERE retains only conditions 
-        # evaluating to TRUE, so this is equivalent to step 6 exclude.
-        # gpt the smarty introduced some variability so paveljee spent
-        # some more time on this, thanks gpt.
-        pairs = conn.execute(f"""
-            SELECT DISTINCT {quote(KTP_FIRST_NAME_COL)}, {quote(KTP_LAST_NAME_COL)}
-            FROM {POPULATION_NAMES_TABLE}
-            WHERE length({quote(KTP_FIRST_NAME_COL)}) > 0 AND length({quote(KTP_LAST_NAME_COL)}) > 0
-        """).fetchall()
-        # samples_with_names is the terminal view from step 5: 
-        # has sourcekey, namekey, and draw number
-        sample = conn.execute(SAMPLES_SQL).fetchall()
-        registry = set(conn.execute(REGISTRY_SQL).fetchall())
-    # all 19786 pop keys sorted by ord code point
-    population = sorted(NameKey(first_name=f, last_name=l).to_json_key() for f, l in pairs)
-    categories = {
-        Category.STAGING_PARTITION_2,
-        Category.STAGING_PARTITION_4_XLSX_NON_EXACT,
-        Category.STAGING_PARTITION_4_MULTIPLE_SSN,
-    }
-    # only the 29 batch - naturally limited to sample only
-    # because other namekeys would not have a category defined
-    targets = {b.namekey.to_json_key(): b for b in base if b.ai_augment_ineligibility_category in categories}
-    require(len(population) == 19786 and len(sample) == 310 and targets.keys() <= set(population),
-            "Unexpected population or missing targets")
-    require(len(targets) == 29 and all(len(b.draw_numbers) == 1 for b in targets.values())
-            and Counter(min(2, len(b.ssn_innerdicts)) for b in targets.values()) == {0: 3, 1: 6, 2: 20},
-            "Unexpected review-of-29 cohort")
-    return (  # to recap:
-        targets,  # the 29 ineligible namekeys as strings
-        population,  # lexicographically sorted 19786 namekeys as strings
-        sample,  # full samples_with_names view as list[tuple]
-        registry,  # full registered_resources table as list[tuple]
-    )
-
-
-def top_id(record):
-    require((record.schema_version, record.method, record.scheme, record.host, record.path) ==
-            (KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION, HTTP_GET_METHOD, ox.OPENALEX_SCHEME, ox.OPENALEX_HOST,
-             ox.OPENALEX_AUTHOR_SEARCH_PATH), "Unexpected HTTP record")
-    require(record.response_code == HTTPStatus.OK,
-            f"OpenAlex HTTP {record.response_code}; resume collect later")
-    results = json.loads(record.response_body)["results"]
-    if results == []:
-        return None
-    author = ox.parse_openalex_top_author_id(record.response_body)
-    require(author and AUTHOR_ID_PATTERN.fullmatch(author), "Malformed OpenAlex author result")
-    return author
-
-
-def searches(keys, collect):
-    queries = {}
-    joined = set()
-    for key in keys:
-        nk = NameKey.from_json_key(key)
-        joined.add(f"{nk.first_name} {nk.last_name}")
-        q = ox.openalex_author_search_query(first_name=nk.first_name, last_name=nk.last_name, api_key="REDACTED")
-        queries[key] = redact_http_request_log_query(q)
-    cache = {}
-    expected = set(queries.values())
-    if LOG.exists():
-        with LOG.open(encoding=TEXT_ENCODING) as stream:
-            for number, line in enumerate(stream, 1):
-                record = HttpRequestLogRecord.model_validate_json(line)
-                require(line.endswith("\n") and record.query in expected and record.query not in cache,
-                        f"Unexpected or duplicate query or incomplete line {number}")
-                cache[record.query] = top_id(record)
-    missing = len(expected) - len(cache)
-    print(f"Exact NameKeys: {len(keys):,}")
-    print(f"Distinct joined names: {len(joined):,} ({len(keys) - len(joined):,} merged by joining)")
-    print(f"Distinct searches after trimming outer whitespace: {len(expected):,} "
-          f"({len(joined) - len(expected):,} more merged)")
-    print(f"Reusable in this population log: {len(cache):,}; new searches: {missing:,}", flush=True)
-    require(collect or not missing, "Collection incomplete")
-    if missing and input("Proceed with these OpenAlex searches? [y/N] ").strip().lower() != "y":
-        raise SystemExit("Cancelled before any OpenAlex requests")
-    api_key = ox._api_key_from_env(Path(".env")) if missing else None
-    for key, redacted in queries.items():
-        if redacted in cache:
-            continue
-        nk = NameKey.from_json_key(key)
-        query = ox.openalex_author_search_query(first_name=nk.first_name, last_name=nk.last_name, api_key=api_key)
-        try:
-            record = ox.request_openalex_author_search_record(query=query, redacted_query=redacted)
-        except requests.RequestException as exc:
-            raise RuntimeError(f"{type(exc).__name__} fetching {key}; resume collect") from None
-        cache[redacted] = top_id(record)
-        append_http_request_log_record(log_path=LOG, record=record)
-        if len(cache) % 100 == 0 or len(cache) <= 29:
-            print(f"{len(cache)}/{len(expected)} {key}: {cache[redacted]}", flush=True)
-    answers = {k: cache[q] for k, q in queries.items()}
-    print(f"{missing} fetched; {len(answers) - missing} reused; {sum(a is None for a in answers.values())} empty; 0 outstanding")
-    return answers
-
-
-def mask_ids(mask, targets):
-    require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
-    result = {}
-    for key, rows in mask.items():
-        author = rows[0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value]
-        require(rows == [{KTP_FILENAME_COL: "manual_outerdict_mask.json",
-                          KTP_FRAGMENT_COL: {"type": FragmentType.AUTHOR_ID.value,
-                                             FragmentType.AUTHOR_ID.value: author}}]
-                and (author == "" or AUTHOR_ID_PATTERN.fullmatch(author)), f"Invalid mask: {key}")
-        result[key] = author
-    return result
-
-
-def proposed_mask(mask, targets, ids):
-    original = mask_ids(mask, targets)
-    manual = {k for k, b in targets.items() if not b.ssn_innerdicts}
-    require(len(manual) == 3 and manual <= {k for k in original if original[k]}
-            and sum(map(bool, original.values())) == 6, "Unexpected six manually resolved IDs")
-    for key, author in original.items():
-        if key in manual:
-            print("Manual exception:", key, author, "OpenAlex:", ids[key])
-        elif author:
-            require(author == ids[key], f"Vetted ID changed for {key}: {author} vs {ids[key]}")
-        else:
-            mask[key][0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value] = ids[key] or ""
-    return original
-
-
-def source_key(inner):
-    d = inner.data
-    return d[KTP_FILENAME_COL], d[KTP_FRAGMENT_TYPE_COL], d[KTP_FRAGMENT_COL]
-
-
-def load_rows(conn, table, procedure, keys):
-    if not keys:
-        return {}
-    rows = conn.execute(f"""
-        SELECT {quote(KTP_NAMEKEY_COL)}, {quote(KTP_INNERDICT_JSONLINES_COL)} FROM {table}
-        WHERE {quote(KTP_NAMEKEY_COL)} IN (SELECT unnest(?))
-    """, [sorted(keys)]).fetchall()
-    require(Counter(key for key, _ in rows) == Counter(keys), f"Missing or duplicate {table} keys")
-    return {k: ctx._innerdict_json_rows(data, table_name=table, namekey=NameKey.from_json_key(k),
-                                       procedure=procedure) for k, data in rows}
-
-
-def donor_rows(conn, sample, registry, ids, approved):
-    counts = conn.execute(f"""
-        SELECT (SELECT count(*) FROM {POPULATION_TABLE}), (SELECT count(*) FROM {OUTERDICT_STUB_TABLE}),
-               (SELECT count(*) FROM {OUTERDICT_MASK_EXCLUDED_TABLE}), (SELECT count(*) FROM {DOCX_INNERDICT_TABLE})
-    """).fetchone()
-    require(counts == (59665, 19786, 4060, 543), f"Unexpected donor: {counts}")
-    registered = set(conn.execute(REGISTRY_SQL).fetchall())
-    different = {name for name, digest in registry ^ registered}
-    require(len(registered) == len(registry) == 34 and different == {
-        ox.openalex_author_search_log_path().name, ox.openalex_paper_title_log_path().name,
-        OPENALEX_PAPER_TITLE_PARQUET_FILENAME
-    }, f"Unexpected resource differences: {different}")
-    print("Pinned source/donor resource differences:", sorted(registry ^ registered))
-
-    aliases = defaultdict(list)
-    origins = defaultdict(list)
-    order = {}
-    wanted = set(approved.values()) - {""}
-    remaining = set(sample)
-    draws = conn.execute(SAMPLES_SQL).fetchall()
-    require(len(draws) == 59665, "Incomplete all-mode3 population")
-    for filename, fragment, draw, first, last in draws:
-        if draw.startswith(DRAW_PILOT_PREFIX) or int(draw) <= 300:
-            remaining.remove((filename, fragment, draw, first, last))
-        if first and last:
-            key = NameKey(first_name=first, last_name=last).to_json_key()
-            order[key] = min(order.get(key, draw), draw, key=ctx._draw_sort_key)
-            if approved.get(key, ids[key]) in wanted:
-                origins[key].append((filename, FragmentType.EXCEL_ROW.value, fragment))
-    require(not remaining and order.keys() == ids.keys(), "Population or sample lineage mismatch")
-    for k in sorted(order, key=lambda k: ctx._draw_sort_key(order[k])):
-        author = approved.get(k, ids[k])
-        if author in wanted:
-            aliases[author].append(k)
-
-    xlsx = load_rows(conn, XLSX_INNERDICT_TABLE, XlsxMatchProcedure(),
-                     {k for group in aliases.values() for k in group})
-    # Search by fragment globally, including authors surviving only under another NameKey.
-    hits = conn.execute(f"""
-        SELECT DISTINCT {quote(KTP_FRAGMENT_COL)}, {quote(KTP_NAMEKEY_COL)}
-        FROM {PARQUET_LEGACY_ROWS_INNERDICT_TABLE}
-        WHERE {quote(KTP_FRAGMENT_COL)} IN (SELECT unnest(?))
-    """, [list(approved.values())]).fetchall()
-    donors = defaultdict(list)
-    for author, key in hits:
-        donors[author].append(key)
-    best = {}
-    for k, author in approved.items():
-        if donors[author]:
-            best[k] = min(donors[author], key=lambda d: (d != k, d not in aliases[author],
-                                                        ctx._draw_sort_key(order[d]), d))
-    ssn = load_rows(conn, PARQUET_INNERDICT_TABLE, ParquetMatchProcedure(), set(best.values()))
-    return aliases, origins, xlsx, {k: (d, ssn[d]) for k, d in best.items()}
-
-
-def collate(targets, ids, original, approved, sample, data):
-    from src.helpers.name_matching import xlsx_v3_innerdicts
-
-    aliases, origins, xlsx, donors = data
-    sample_draws = {(file, row): draw for file, row, draw, first, last in sample}
-    resolved = []
-    report = [["Draw", "NameKey", "Category", "Original ID", "OpenAlex", "Selected ID", "Reason",
-               "Original SSN count", "In original SSN", "SSN source", "Draw-first", "Aliases", "XLSX added", "XLSX removed"]]
-    for k, b in targets.items():
-        author = approved[k]
-        group = aliases[author]
-        awards = {}
-        for alias in group:
-            rows = xlsx_v3_innerdicts(NameKey.from_json_key(alias), xlsx[alias])
-            require(Counter(map(source_key, rows)) == Counter(origins[alias]), f"XLSX coverage: {alias}")
-            for row in rows:
-                file, kind, number = source_key(row)
-                require((file, kind, number) not in awards, f"Conflicting XLSX source: {file}, {number}")
-                draw = sample_draws.get((file, number))
-                awards[file, kind, number] = row.model_copy(update={
-                    "data": row.data | {DRAW_LABEL: draw if draw == b.draw_number else None}
-                })
-        prior = set(map(source_key, b.xlsx_innerdicts))
-        source, candidates = donors.get(k, ("MISSING", ()))
-        own = [r for r in b.ssn_innerdicts if source_key(r)[1:] == (FragmentType.AUTHOR_ID.value, author)]
-        matches = own or [r for r in candidates if source_key(r)[1:] == (FragmentType.AUTHOR_ID.value, author)]
-        reason = "manual" if original[k] else "OpenAlex" if author == ids[k] else "review override"
-        report.append([b.draw_number, k, b.ai_augment_ineligibility_category.value,
-                       original[k], ids[k], author, reason, len(b.ssn_innerdicts), bool(own),
-                       "sample" if own else source, group[0] if group else "", json.dumps(group),
-                       sorted(awards.keys() - prior), sorted(prior - awards.keys())])
-        if not author or not matches:
-            print("Unresolved:", k, author)
-            continue
-        require(len(matches) == 1, f"Ambiguous SSN evidence: {k}, {author}")
-        ssn = matches[0].model_copy(update={"data": matches[0].data | {DRAW_LABEL: b.draw_number}})
-        ordered = sorted(awards.values(), key=lambda r: (r.data[DRAW_LABEL] is None, source_key(r)))
-        resolved.append(AiAugmentSingularOuterDict(
-            namekey=b.namekey, ai_augment_rnd=b.ai_augment_rnd, ai_augment_cohort=AiAugmentCohort.NO_GROUND_TRUTH,
-            xlsx_innerdicts=tuple(ordered), docx_innerdicts=b.docx_innerdicts, ssn_innerdicts=(ssn,),
-        ))
-    return resolved, report
-
-
-def review(files, targets, ids, sample, registry):
-    import io
-    entry = files[MASK_KEY]
-    mask_path = verify(Path(entry[RESOURCE_PATH_KEY]), entry[RESOURCE_SHA256_KEY])
-    mask = read_json(mask_path)
-    require(entry[RESOURCE_SHA256_KEY] == START, "Expected the six-ID starting mask")
-    original = proposed_mask(mask, targets, ids)
-    if not DRAFT.exists():
-        write(DRAFT, json.dumps(mask, ensure_ascii=False, indent=2) + "\n")
-    approved = mask_ids(read_json(DRAFT), targets)
-    require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
-    require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
-            "Conflicting targets share an author ID; review the draft")
-    source = read_json(verify(MODE3, "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52bd309"))
-    with source_db(verify(Path(source["db_file"]), DONOR)) as conn:
-        data = donor_rows(conn, sample, registry, ids, approved)
-    resolved, report = collate(targets, ids, original, approved, sample, data)
-    buffer = io.StringIO()
-    csv.writer(buffer, delimiter="\t", lineterminator="\n").writerows(report)
-    text = buffer.getvalue()
-    print(f"{len(resolved)}/29 resolved; draft: {DRAFT}; report: {REPORT}")
-    write(REPORT, text)
-    print("Review the report and draft. After any draft edits rerun review before freeze.")
-
-
-def main(operation):  # entrypoint! gets argv[1:]
-    require(operation in {"collect", "review"}, "Expected collect or review")
-    # read 20261125 prod ai augment config
-    config = read_json(BASE)  # read_json is readonly
-    # read inventory of hashes from main repl config
-    files = read_json(REPL)["files_config"]
-    targets, population, sample, registry = sample_inputs(config)  # see def
-    if LOG_KEY in files:  # the new population OX author search log file
-        verify(LOG, files[LOG_KEY][RESOURCE_SHA256_KEY])  # require sha256 to match pinned
-    # put target namekeys first
-    outerdict_stub = dict.fromkeys([*targets, *population])  # full 19786
-    # see def searches for the below
-    ids = searches(outerdict_stub, operation == "collect")
-    if operation == "collect":
-        pin(LOG_KEY, LOG, "Population OpenAlex author searches, 20261218")
-        return
-    require(LOG_KEY in files, "Run collect first")
-    review(files, targets, ids, sample, registry)
-
-
-if __name__ == "__main__":
-    main(*sys.argv[1:])
-'
-'''
+cmd = "python -m src.detours.detour_match_ineligible_29"
 cwd = "."
 
 
