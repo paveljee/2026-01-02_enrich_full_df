@@ -19,6 +19,7 @@ HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"
 LOG = Path("data/openalex_author_search_log_population_20261218.jsonl")
 LOG_KEY = "openalex_author_search_log_population"
 MASK_KEY = "manual_outerdict_mask"
+MASK_FILENAME = f"{MASK_KEY}.json"
 # current manual_outerdict_mask
 START = "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e"
 # main DB from 2026-01-02_enrich_full_df_20261118

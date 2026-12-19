@@ -28,6 +28,7 @@ from src.helpers.data_models.outerdict import InnerDict, MatchingProcedure, Name
 from src.helpers.data_models.sourcekey import FragmentType
 from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
 from src.helpers.name_matching import xlsx_v3_innerdicts
+from src.helpers.outerdict_utils import serialize_outerdict_mask
 from src.helpers.procedures import ParquetMatchProcedure, XlsxMatchProcedure
 from src.helpers.schema import (
     DOCX_INNERDICT_TABLE,
@@ -52,6 +53,8 @@ from ..helpers.vars import (
     AUTHOR_ID_PATTERN,
     DONOR,
     DRAFT,
+    LOG_KEY,
+    MASK_FILENAME,
     MASK_KEY,
     MODE3,
     OUTERDICT_MASK_EXCLUDED_TABLE,
@@ -75,12 +78,13 @@ _DUCKDB_CONFIG: dict[str, Any] = {}  # resource greedy!
 
 def mask_ids(
     mask: Mapping[str, list[dict[str, Any]]], targets: Mapping[str, AiAugmentSingularOuterDict],
+    *, filename: str,
 ) -> dict[str, str]:
     require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
     result = {}
     for key, rows in mask.items():
         author = rows[0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value]
-        require(rows == [{KTP_FILENAME_COL: "manual_outerdict_mask.json",
+        require(rows == [{KTP_FILENAME_COL: filename,
                           KTP_FRAGMENT_COL: {"type": FragmentType.AUTHOR_ID.value,
                                              FragmentType.AUTHOR_ID.value: author}}]
                 and (author == "" or AUTHOR_ID_PATTERN.fullmatch(author) is not None),
@@ -94,7 +98,7 @@ def proposed_mask(
     targets: Mapping[str, AiAugmentSingularOuterDict],
     ids: Mapping[str, str | None],
 ) -> dict[str, str]:
-    original = mask_ids(mask, targets)
+    original = mask_ids(mask, targets, filename=MASK_FILENAME)
     manual = {k for k, b in targets.items() if not b.ssn_innerdicts}
     require(len(manual) == 3 and manual <= {k for k in original if original[k]}
             and sum(map(bool, original.values())) == 6, "Unexpected six manually resolved IDs")
@@ -105,6 +109,8 @@ def proposed_mask(
             require(author == ids[key], f"Vetted ID changed for {key}: {author} vs {ids[key]}")
         else:
             mask[key][0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value] = ids[key] or ""
+    for rows in mask.values():
+        rows[0][KTP_FILENAME_COL] = LOG_KEY
     return original
 
 
@@ -265,8 +271,8 @@ def review(
     require(entry[RESOURCE_SHA256_KEY] == START, "Expected the six-ID starting mask")
     original = proposed_mask(mask, targets, ids)
     if not DRAFT.exists():
-        write(DRAFT, json.dumps(mask, ensure_ascii=False, indent=2) + "\n")
-    approved = mask_ids(read_json(DRAFT), targets)
+        write(DRAFT, serialize_outerdict_mask(mask))
+    approved = mask_ids(read_json(DRAFT), targets, filename=LOG_KEY)
     require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
     require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
             "Conflicting targets share an author ID; review the draft")

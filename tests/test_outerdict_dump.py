@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from src.helpers.data_models import InnerDict, NameKey, OuterDict
+from src.helpers.outerdict_utils import serialize_outerdict_mask
 
 
 class DummyProcedure:
@@ -24,3 +25,16 @@ def test_outerdict_dump_json(tmp_path) -> None:
 
     assert key in payload
     assert payload[key][0]["ktp.filename"] == "file.xlsx"
+
+
+def test_outerdict_mask_blueprint_format() -> None:
+    serialized = serialize_outerdict_mask({
+        'Z "é" ': [{"ktp.filename": "résumé", "ktp.fragment": {"author_id": "A1"}}],
+        "A": [{"ktp.fragment": {"author_id": ""}}],
+    })
+    assert serialized == (
+        "{\n"
+        '  "Z \\"é\\" ": [{"ktp.filename":"résumé","ktp.fragment":{"author_id":"A1"}}],\n'
+        '  "A": [{"ktp.fragment":{"author_id":""}}]\n'
+        "}\n"
+    )
