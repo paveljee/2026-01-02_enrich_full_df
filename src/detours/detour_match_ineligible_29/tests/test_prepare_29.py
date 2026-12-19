@@ -20,6 +20,7 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
 from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (  # noqa: E501
     AiAugmentSingularOuterDict,
 )
+from src.detours.detour_match_ineligible_29.helpers import source_db
 from src.detours.detour_match_ineligible_29.helpers.vars import (
     LOG,
     OUTERDICT_MASK_EXCLUDED_TABLE,
@@ -27,6 +28,7 @@ from src.detours.detour_match_ineligible_29.helpers.vars import (
 )
 from src.detours.detour_match_ineligible_29.operations.collect import searches
 from src.detours.detour_match_ineligible_29.operations.review import (
+    _DUCKDB_CONFIG,
     collate,
     donor_rows,
     load_rows,
@@ -176,6 +178,21 @@ def create_innerdict_table(
     columns = ", ".join(f"{quote(name)} {dtype}" for name, dtype in INNERDICT_TABLE_SCHEMA)
     conn.execute(f"CREATE TABLE {table} ({columns})")
     conn.executemany(f"INSERT INTO {table} VALUES (?, ?)", [(k, "{}") for k in keys])
+
+
+def test_review_donor_uses_native_duckdb_limits_read_only(tmp_path: Path) -> None:
+    path = tmp_path / "donor.duckdb"
+    key = NameKey(first_name="A", last_name="One").to_json_key()
+    with duckdb.connect(path, config=RESOURCE_POOR_DUCKDB_CONFIG) as conn:
+        create_innerdict_table(conn, PARQUET_INNERDICT_TABLE, [key])
+
+    settings = "SELECT current_setting('memory_limit'), current_setting('threads')"
+    with duckdb.connect(path, read_only=True) as conn:
+        defaults = conn.execute(settings).fetchone()
+    with source_db(path, duckdb_config=_DUCKDB_CONFIG) as conn:
+        assert conn.execute(settings).fetchone() == defaults
+        assert conn.execute("SELECT current_setting('access_mode')").fetchone() == ("read_only",)
+        assert key in load_rows(conn, PARQUET_INNERDICT_TABLE, ParquetMatchProcedure(), {key})
 
 
 def test_load_rows_rejects_duplicate_in_place_of_missing_key() -> None:

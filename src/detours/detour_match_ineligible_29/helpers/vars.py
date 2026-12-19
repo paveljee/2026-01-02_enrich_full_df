@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from typing import Any
 
 from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
 from src.helpers.schema import REGISTERED_RESOURCES_TABLE, SAMPLES_WITH_NAMES_VIEW
@@ -37,4 +38,4 @@ SAMPLES_SQL = f"""
 """
 REGISTRY_SQL = f"SELECT resource_name, resource_hash FROM {REGISTERED_RESOURCES_TABLE}"
 
-RESOURCE_POOR_DUCKDB_CONFIG = {"threads": 1, "memory_limit": "128MB"}
+RESOURCE_POOR_DUCKDB_CONFIG: dict[str, Any] = {"threads": 1, "memory_limit": "128MB"}

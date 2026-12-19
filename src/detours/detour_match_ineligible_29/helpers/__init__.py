@@ -41,9 +41,12 @@ def write(path: Path, text: str) -> None:
 
 def source_db(
         path: Path,
-        duckdb_config: dict[str, Any] | None = RESOURCE_POOR_DUCKDB_CONFIG,
+        duckdb_config: dict[str, Any] = RESOURCE_POOR_DUCKDB_CONFIG,
     ) -> duckdb.DuckDBPyConnection:
-    """is readonly and mindful of resources"""
+    """is readonly and mindful of resources
+    
+    DuckDB 1.5.1 rejects explicit config=None, so 
+    pass `duckdb_config={}` to use its defaults."""
     return duckdb.connect(str(path), read_only=True, config=duckdb_config)
 
 

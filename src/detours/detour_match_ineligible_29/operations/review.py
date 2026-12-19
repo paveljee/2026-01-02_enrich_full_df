@@ -70,7 +70,8 @@ _DonorRows: TypeAlias = tuple[
 ]
 _ReportCell: TypeAlias = str | int | bool | None | list[_SourceKey]
 
-_DUCKDB_CONFIG = None  # resource greedy!
+_DUCKDB_CONFIG: dict[str, Any] = {}  # resource greedy!
+
 
 def mask_ids(
     mask: Mapping[str, list[dict[str, Any]]], targets: Mapping[str, AiAugmentSingularOuterDict],
@@ -274,6 +275,11 @@ def review(
     ))
     # to codex: add here a prompt to user that warns 
     # this is resource greedy, do they wish to proceed
+    if input(
+        "Reading the all-mode3 donor database with DuckDB defaults may use substantial "
+        "memory and CPU. Proceed? [y/N] "
+    ).strip().lower() != "y":
+        raise SystemExit("Cancelled before opening the all-mode3 donor database")
     with source_db(
         path=verify(Path(source["db_file"]), DONOR),
         duckdb_config=_DUCKDB_CONFIG,
