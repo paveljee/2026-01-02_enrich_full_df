@@ -20,7 +20,11 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
 from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (  # noqa: E501
     AiAugmentSingularOuterDict,
 )
-from src.detours.detour_match_ineligible_29.helpers.vars import LOG, OUTERDICT_MASK_EXCLUDED_TABLE
+from src.detours.detour_match_ineligible_29.helpers.vars import (
+    LOG,
+    OUTERDICT_MASK_EXCLUDED_TABLE,
+    RESOURCE_POOR_DUCKDB_CONFIG,
+)
 from src.detours.detour_match_ineligible_29.operations.collect import searches
 from src.detours.detour_match_ineligible_29.operations.review import (
     collate,
@@ -177,7 +181,7 @@ def create_innerdict_table(
 def test_load_rows_rejects_duplicate_in_place_of_missing_key() -> None:
     a = NameKey(first_name="A", last_name="One").to_json_key()
     b = NameKey(first_name="B", last_name="Two").to_json_key()
-    with duckdb.connect(config={"threads": 1, "memory_limit": "128MB"}) as conn:
+    with duckdb.connect(config=RESOURCE_POOR_DUCKDB_CONFIG) as conn:
         create_innerdict_table(conn, XLSX_INNERDICT_TABLE, [a, a])
         with pytest.raises(ValueError, match="Missing or duplicate"):
             load_rows(conn, XLSX_INNERDICT_TABLE, XlsxMatchProcedure(), {a, b})
@@ -195,7 +199,7 @@ def test_all_mode3_origin_and_donor_lookup() -> None:
     }
     shared = {(str(i), "shared") for i in range(31)}
     sample = [("file", n, str(n), "One", "Person") for n in range(1, 301)]
-    with duckdb.connect(config={"threads": 1, "memory_limit": "128MB"}) as conn:
+    with duckdb.connect(config=RESOURCE_POOR_DUCKDB_CONFIG) as conn:
         for table, size in (
             (POPULATION_TABLE, 59665), (OUTERDICT_STUB_TABLE, 19786),
             (OUTERDICT_MASK_EXCLUDED_TABLE, 4060), (DOCX_INNERDICT_TABLE, 543),

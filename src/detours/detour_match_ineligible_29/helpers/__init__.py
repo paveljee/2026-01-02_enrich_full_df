@@ -8,6 +8,8 @@ from pydantic import JsonValue
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import TEXT_ENCODING
 from src.helpers.files import file_sha256
 
+from .vars import RESOURCE_POOR_DUCKDB_CONFIG
+
 
 def require(ok: bool, message: str) -> None:
     if not ok:
@@ -37,9 +39,12 @@ def write(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
-def source_db(path: Path) -> duckdb.DuckDBPyConnection:
+def source_db(
+        path: Path,
+        duckdb_config: dict[str, Any] | None = RESOURCE_POOR_DUCKDB_CONFIG,
+    ) -> duckdb.DuckDBPyConnection:
     """is readonly and mindful of resources"""
-    return duckdb.connect(str(path), read_only=True, config={"threads": 1, "memory_limit": "128MB"})
+    return duckdb.connect(str(path), read_only=True, config=duckdb_config)
 
 
 __all__ = ["read_json", "require", "source_db", "verify", "write"]

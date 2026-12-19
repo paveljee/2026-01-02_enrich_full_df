@@ -36,3 +36,5 @@ SAMPLES_SQL = f"""
     FROM {SAMPLES_WITH_NAMES_VIEW}
 """
 REGISTRY_SQL = f"SELECT resource_name, resource_hash FROM {REGISTERED_RESOURCES_TABLE}"
+
+RESOURCE_POOR_DUCKDB_CONFIG = {"threads": 1, "memory_limit": "128MB"}
