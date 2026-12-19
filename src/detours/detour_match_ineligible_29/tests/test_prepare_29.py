@@ -171,12 +171,13 @@ def test_proposals_keep_six_vetted_ids_and_flag_disagreements() -> None:
         proposed_mask(mask, targets, ids | {"3": "A999"})
     original = proposed_mask(mask, targets, ids)
     assert sum(map(bool, original.values())) == 6
-    assert all(rows[0][KTP_FILENAME_COL] == "openalex_author_search_log_population"
-               for rows in mask.values())
-    assert mask_ids(mask, targets, filename=LOG_KEY) == {k: "A" + k for k in targets}
-    mask["0"][0][KTP_FILENAME_COL] = MASK_FILENAME
-    with pytest.raises(ValueError, match="Invalid mask"):
-        mask_ids(mask, targets, filename=LOG_KEY)
+    filename = "openalex_author_search_log_population_20261218.jsonl"
+    assert all(rows[0][KTP_FILENAME_COL] == filename for rows in mask.values())
+    assert mask_ids(mask, targets, filename=filename) == {k: "A" + k for k in targets}
+    for invalid in (MASK_FILENAME, LOG_KEY):
+        mask["0"][0][KTP_FILENAME_COL] = invalid
+        with pytest.raises(ValueError, match="Invalid mask"):
+            mask_ids(mask, targets, filename=filename)
 
 
 def create_innerdict_table(

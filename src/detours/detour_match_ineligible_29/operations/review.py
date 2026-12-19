@@ -53,7 +53,7 @@ from ..helpers.vars import (
     AUTHOR_ID_PATTERN,
     DONOR,
     DRAFT,
-    LOG_KEY,
+    LOG,
     MASK_FILENAME,
     MASK_KEY,
     MODE3,
@@ -110,7 +110,7 @@ def proposed_mask(
         else:
             mask[key][0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value] = ids[key] or ""
     for rows in mask.values():
-        rows[0][KTP_FILENAME_COL] = LOG_KEY
+        rows[0][KTP_FILENAME_COL] = LOG.name
     return original
 
 
@@ -272,7 +272,7 @@ def review(
     original = proposed_mask(mask, targets, ids)
     if not DRAFT.exists():
         write(DRAFT, serialize_outerdict_mask(mask))
-    approved = mask_ids(read_json(DRAFT), targets, filename=LOG_KEY)
+    approved = mask_ids(read_json(DRAFT), targets, filename=LOG.name)
     require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
     require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
             "Conflicting targets share an author ID; review the draft")
