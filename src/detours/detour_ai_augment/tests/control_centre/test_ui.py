@@ -72,7 +72,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     CARD_EXCLUDED_COLUMNS,
     CODEX_OUTPUT_SCHEMA,
     CODEX_SESSIONS_ROOT_ENV_NAME,
-    COMPACT_JSON_SEPARATORS,
     CONFIG_FILENAME,
     DASHBOARD_QUERY_PATH,
     DASHBOARD_SOCKET_PATH_ENV_NAME,
@@ -236,6 +235,7 @@ from src.helpers.procedures import (
 )
 from src.helpers.vars import (
     CARD_INTRODUCTION,
+    COMPACT_JSON_SEPARATORS,
     DRAW_LABEL,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,

@@ -8,14 +8,13 @@ from enum import StrEnum
 from src.detours.detour_ai_augment.protected.src.backend.helpers import codex_parse
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     AI_AUGMENT_EVIDENCE_STANDARDIZED_PAIRS,
-    COMPACT_JSON_SEPARATORS,
     DOCX_TO_AI_AUGMENT_COLUMNS,
     KTP_AI_AUGMENT_COMMENTS_COL,
     KTP_AI_AUGMENT_FOOTNOTES_COL,
 )
 from src.helpers.cards import MARKDOWN_CODE_DELIMITER
 from src.helpers.data_models import InnerDict
-from src.helpers.vars import KTP_FILENAME_COL
+from src.helpers.vars import COMPACT_JSON_SEPARATORS, KTP_FILENAME_COL
 
 from ....backend.helpers.data_models.ai_augment_singular_outer_dict import (
     AiAugmentSingularOuterDict,

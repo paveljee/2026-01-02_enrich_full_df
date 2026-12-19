@@ -1,6 +1,18 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass
+
+from .data_models.outerdict import InnerDict, NameKey
+from .vars import (
+    COMPACT_JSON_SEPARATORS,
+    KTP_FIRST_NAME_COL,
+    KTP_LAST_NAME_COL,
+    KTP_XLSX_MATCH_COL,
+    KTP_XLSX_MATCH_RULE_KEY,
+    KTP_XLSX_MATCH_RULE_V3,
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +41,22 @@ def normalized_tokens_sql(expr: str) -> str:
 
 def xlsx_v2_tokens_sql(expr: str) -> str:
     return normalized_tokens_sql(expr)
+
+
+XLSX_V3_MATCH = json.dumps(
+    {KTP_XLSX_MATCH_RULE_KEY: KTP_XLSX_MATCH_RULE_V3},
+    separators=COMPACT_JSON_SEPARATORS,
+)
+
+
+def xlsx_v3_innerdicts(namekey: NameKey, rows: Iterable[InnerDict]) -> tuple[InnerDict, ...]:
+    """Recover the award rows for one literal NameKey, before author-ID collation."""
+    return tuple(
+        InnerDict.from_mapping(row.data | {KTP_XLSX_MATCH_COL: XLSX_V3_MATCH}, row.procedure)
+        for row in rows
+        if row.data[KTP_FIRST_NAME_COL] == namekey.first_name
+        and row.data[KTP_LAST_NAME_COL] == namekey.last_name
+    )
 
 
 def xlsx_clean_tokens_sql(tokens_expr: str) -> str:

@@ -2020,6 +2020,74 @@ pixi run -e detour-ai-augment python -m src.detours.detour_ai_augment.src.contro
 
 ```
 
+
+### 2026-12-18
+
+```shell
+#!/bin/zsh
+
+# ===============================================
+# KTP RI pipeline: AI augmentation detour.
+# Production runs run on 2026-12-18 UTC-5,
+# aiming to release the outputs as a batch of
+# all remaining, ineligible namekeys with missing
+# manually extracted data (n=29) 
+# `ktp.release_batch="dashboard runs 20261218"`,
+# in draw order. 4 more namekeys will remain ineligible
+# for runs because they have already been shared
+# in prior releases (namely, three were shared in 
+# batch/subset 8 and one was a duplicated namekey
+# shared in subset 7); as such, these 4 of 33 are 
+# not included in this batch and the 29 are.
+#
+# This batch officially concludes AI augmentations 
+# of the 307 namekeys sample.
+#
+# To make the 29 ineligible namekeys eligible, I 
+# resolve the remaining issues for all 29 (reasons 
+# are listed in the a58da80 file in the comments to
+# [tool.pixi.tasks.review-of-29] in pyproject.toml,
+# as of commit 44e2de0). I do that using a combo
+# of OpenAlex name resolution and manual resolution;
+# I manually review and confirm the manual OuterDict
+# mask file. The original plan was to properly
+# wire in this solution into the main pipeline; the
+# closing deadline has forced me to postpone this
+# (see `aicode/feat/population-matching` branch, 
+# at the time of writing this - at commit e9c1a74),
+# and instead pursue a hotfix that intervenes
+# at the detour-ai-augment level and unlocks the 
+# 29 namekeys while wiring in the manual changes
+# introduced through the manual OuterDict mask
+# directly into dashboard-level data.
+#
+# General notes from 2026-11-02 runs apply.
+#
+# As with 2026-11-25 runs, the repo from 2026-11-18 
+# runs is reused except for the replay log and detour
+# database, which are reset - see below for
+# exact commands run. The decision not to reproduce
+# the entire repository from scratch stands from
+# the 2026-11-25 runs - see above. Though small 
+# changes are applied to the pipeline code here
+# since the 2026-11-25 runs, I deem them all
+# inconsequential enough so as not to substantiate
+# a rerun of the main pipeline.
+#
+# As such, there 2026-12-18 runs may be considered 
+# a direct continuation of 2026-11-25 runs, except
+# that a fresh replay log and detour database are 
+# used so as not to touch the last run's artifacts.
+# The dashboard log is new too. The Lima instance 
+# for AI Agent Runtime is also recreated just in 
+# case to ensure no inadvertent changes were 
+# applied to it in between the runs.
+# ================================================
+#
+# to be continued
+```
+
+
 <!--- Markdown references --->
 
 [paveljee]: https://github.com/paveljee "paveljee (Pavel Zhelnov) | GitHub"
