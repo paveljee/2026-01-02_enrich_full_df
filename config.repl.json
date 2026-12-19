@@ -35,6 +35,11 @@
   "pilot_xlsx_name": "2024_HCR.xlsx",
   "total_draws": 310,
   "files_config": {
+    "openalex_author_search_log_population": {
+      "path": "./data/openalex_author_search_log_population_20261218.jsonl",
+      "sha256": "60cca0415de36d52582a6772239077b4afe864b7ac12b990f577c9c4b29d2650",
+      "desc": "population OpenAlex author searches as of 20261218 runs"
+    },
     "manual_outerdict_mask": {
       "path": "./data/manual_outerdict_mask.json",
       "sha256": "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e",
