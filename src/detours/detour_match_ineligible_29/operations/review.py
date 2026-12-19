@@ -70,6 +70,7 @@ _DonorRows: TypeAlias = tuple[
 ]
 _ReportCell: TypeAlias = str | int | bool | None | list[_SourceKey]
 
+_DUCKDB_CONFIG = None  # resource greedy!
 
 def mask_ids(
     mask: Mapping[str, list[dict[str, Any]]], targets: Mapping[str, AiAugmentSingularOuterDict],
@@ -271,7 +272,12 @@ def review(
     source = read_json(verify(
         MODE3, "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52bd309",
     ))
-    with source_db(verify(Path(source["db_file"]), DONOR)) as conn:
+    # to codex: add here a prompt to user that warns 
+    # this is resource greedy, do they wish to proceed
+    with source_db(
+        path=verify(Path(source["db_file"]), DONOR),
+        duckdb_config=_DUCKDB_CONFIG,
+    ) as conn:
         data = donor_rows(conn, sample, registry, ids, approved)
     resolved, report = collate(targets, ids, original, approved, sample, data)
     buffer = io.StringIO()
