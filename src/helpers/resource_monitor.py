@@ -6,6 +6,10 @@ import time
 import psutil
 
 
+def peak_ram_message(peak_ram: float) -> str:
+    return f"Peak RAM Usage: {peak_ram:.2f} GB"
+
+
 class ResourceMonitor:
     def __init__(self) -> None:
         self.process = psutil.Process()

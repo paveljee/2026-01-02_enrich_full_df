@@ -12,6 +12,7 @@ from rich.table import Table
 
 from .helpers.init_pipeline import init_pipeline
 from .helpers.repl_runtime import run_step
+from .helpers.resource_monitor import peak_ram_message
 from .helpers.vars import STEP_BUILD_CARDS
 from .steps import STEP_REGISTRY
 
@@ -144,7 +145,7 @@ def run_reproduction(args: argparse.Namespace) -> Path | None:
         m_table.add_row("Cards", str(card_count))
     console.print(m_table)
     log("Execution Metrics", style="cyan")
-    log(f"Peak RAM Usage: {peak_ram:.2f} GB", style="magenta")
+    log(peak_ram_message(peak_ram), style="magenta")
     if card_count is not None:
         log(f"Cards: {card_count}", style="magenta")
     if context is not None:
