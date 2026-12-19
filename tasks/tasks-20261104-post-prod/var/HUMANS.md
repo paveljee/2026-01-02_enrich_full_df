@@ -26,7 +26,8 @@
 > That was it. The rollout of this is [captured here][rollout].
 > I provide the initial GPT's response below too, as well
 > as the revised response, which can be diffed against
-> the original one.
+> the original one. There is also a later follow-up on 
+> the revised response, roughly halfway through execution.
 
 ## prompt
 > What would you like done for the post-production task? TASK.md leaves the scope to you, and WORK.md records the 29-row review as complete.
@@ -970,6 +971,126 @@ No implementation changes were made. `WORK.md` records the review and proposal.
 
 I’m a nonhuman model and cannot personally bear accountability. My statements are not evidence of completed or future actions; the referenced source, Git history and eventual verification artifacts are what should establish those claims.
 
+
+## follow-up on revised
+
+As of `1be59f5`, against the revised proposal in [HUMANS.md](tasks/tasks-20261104-post-prod/var/HUMANS.md#L481), **we are at the intersection of §3B and §4.** Collection is complete. Manual identity reconciliation and source collation are underway.
+
+## 1. Progress against the revised proposal
+
+| Section | Status | Assessment |
+|---|---|---|
+| §1. Where to intervene | ✅ Design established | Original intervention point remains appropriate. |
+| §2. Locate all-mode3 database | ✅ Complete | Database located, hashed, lineage checked, resources reconciled and post-run integrity verified. |
+| §3A. `collect` | ✅ Complete | 19,786 NameKeys, 19,710 searches, 116 empty, zero outstanding. Offline reproducibility demonstrated. |
+| §3B. `review` | 🟡 In progress | Six original decisions preserved, 23 proposals generated, draft and TSV produced. Human reconciliation incomplete. |
+| §4. Resolve and collate | 🟡 In progress | Implemented and exercised. 26 technically resolved, but substantive identity problems remain. |
+| §5. `freeze` | ⏳ Pending | Not implemented. |
+| §6. Backend intervention | ⏳ Pending | Not implemented. |
+| §7. Verification | 🟡 Partial | Population reconciliation and some hermetic coverage complete. Remaining gates outstanding. |
+| §8. Production deployment | ⏳ Pending | No deployment undertaken. |
+| §9. Scope | 🟡 Modified | Detailed below. |
+
+## 2. Deviations from the approved protocol
+
+I compared the actual Git diff from `488bf1c8` to `1be59f5`.
+
+### A. Architectural and implementation deviations
+
+| # | Original proposal | Actual implementation | Assessment |
+|---|---|---|---|
+| 1 | Inline Pixi task | Separate `detour_match_ineligible_29` package with thin Pixi launcher | Explicitly authorized |
+| 2 | No separate detour infrastructure | Dedicated strict mypy configuration, test task and lint integration | Consequence of #1; authorized |
+| 3 | Main pipeline additions limited to XLSX v3 | Also added `outerdict_utils.py`, shared JSON separators and RAM-message formatter | Authorized scope expansion |
+| 4 | No protected Python edits | `COMPACT_JSON_SEPARATORS` moved out of protected AI Augment code; imports updated | Literal deviation; authorized, no intended behavioral change |
+| 5 | No Dashboard edits | Dashboard rendering helper imports the relocated separator constant | Literal deviation; same justification |
+| 6 | No main execution changes | `src/repl.py` now calls the shared RAM-message formatter | Literal source change; output intended to remain identical |
+| 7 | Existing `review-of-29` task as reference | Rewired it to the shared mask serializer and filename constant | Authorized |
+| 8 | Keep existing mask representation | Same structure and serialization, but populated `ktp.filename` now identifies the population search log | Explicitly authorized provenance correction |
+
+Importantly, **the existing matching-version configuration, Step 7 dispatch, Step 10 filtering, Backend eligibility logic, IPC protocol, Store and replay behavior remain unchanged.**
+
+### B. Operational deviations
+
+9. **Separate resource settings for donor review.** The original resource-constrained configuration caused an OOM. Review now uses native DuckDB defaults following operator confirmation. The latest measured peak was 0.80 GB.
+
+10. **Additional diagnostic runs against raw Parquets.** The proposal anticipated targeted enrichment if necessary, but did not specify these individual diagnostic commands. They became necessary to establish why the donor database lacked coverage.
+
+11. **Initial collection transcript was reconstructed rather than captured with `script`.** Subsequent runs used `script`. This was a documentation limitation, not a deviation from the original collection algorithm.
+
+12. **Filesystem-level read-only enforcement was not independently demonstrated for every earlier input access.** The six post-run hashes subsequently matched. The stronger filesystem requirement was established afterward.
+
+13. **Population-log configuration metadata is present on your Mac but absent from the current shared Git HEAD.** This is an outstanding synchronization item rather than an algorithmic deviation.
+
+### C. Substantive scientific deviations and discoveries
+
+These are the ones that matter most.
+
+**14. The all-mode3 database cannot supply every approved SSN record.**
+
+This was explicitly anticipated in §4. We now have empirical confirmation. Kurth's vetted ID exists in the raw Parquets but lacks an enriched InnerDict.
+
+**15. OpenAlex top-result agreement is substantially less reliable than we initially hoped.**
+
+The proposal required human review, so discovering disagreements is not itself a protocol violation. However, the extent of the discrepancies changes the amount of work required.
+
+Our latest assessment:
+
+| Classification | Count |
+|---|---:|
+| Provisionally supported | 16 |
+| Further corroboration needed | 4 |
+| Suspected mismatches | 4 |
+| Strongly conflicting identities | 2 |
+| Missing enriched SSN evidence | 3 |
+| **Total** | **29** |
+
+**16. Author-ID reassignment can invalidate the proposed XLSX grouping.**
+
+The original algorithm assumes that resolving sampled author IDs and grouping population NameKeys by author ID will produce appropriate award membership.
+
+We now know that correcting an individual sampled ID can disconnect legitimate aliases, while retaining an incorrect ID can import another person's awards. Qiao Zhang and Simon White illustrate this problem.
+
+**17. The assumption that identical NameKeys represent identical researchers remains insufficiently validated.**
+
+Even XLSX v3's literal recovery can potentially combine homonyms. This is particularly relevant to common names. We need the actual award-row evidence before deciding whether an additional exception mechanism is warranted.
+
+### D. Deviations introduced and subsequently removed
+
+During development, I also introduced several unnecessary abstractions, alternative selection logic, automatic configuration mutation and additional configuration validation. Those were rolled back or removed during your review. They are not part of the current implementation.
+
+## 3. What remains unchanged in the overall strategy
+
+I would retain the central architecture of the revised proposal:
+
+- No main pipeline rerun.
+- No changes to existing matching-version behavior.
+- Original 307-person database remains authoritative for sampled identity.
+- Original DOCX linkage remains untouched.
+- Exactly one genuine enriched SSN InnerDict per approved researcher.
+- Immutable, hash-pinned replacement artifact.
+- One surgical Backend loader intervention.
+- Existing Dashboard, IPC, replay and publication mechanisms.
+- Original production deployment strategy.
+
+## 4. Where we should resume
+
+**§3B and §4 — not §5.**
+
+Specifically:
+
+1. Complete the competing-candidate and award-row evidence assessment.
+2. Finalize all 29 identities through human review.
+3. Resolve any necessary XLSX grouping exceptions.
+4. Establish which approved IDs genuinely require targeted enrichment.
+5. Obtain and verify those enriched records.
+6. Demonstrate 29/29 source reconciliation before implementing freeze.
+
+The principal uncertainty has shifted. It is no longer whether we can technically retrieve OpenAlex matches. It is whether we can establish scientifically defensible identity and source membership for every researcher while preserving the original sample.
+
+That is precisely where we are now.
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
 
 
 [paveljee]: https://github.com/paveljee
