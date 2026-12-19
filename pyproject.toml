@@ -376,6 +376,7 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_co
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     AiAugmentIneligibilityCategory as Category,
 )
+from src.helpers.outerdict_utils import serialize_outerdict_mask
 
 config = json.loads(Path("config_ai_augment.json").read_text(encoding="utf-8"))
 release_map = Path(config["files_config"]["map_subset_0_to_batch"]["path"])
@@ -415,13 +416,7 @@ result = {
     for b, _ in ordered
 }
 
-output.write_text(
-    "{\\n" + ",\\n".join(
-        f"  {json.dumps(k, ensure_ascii=False)}: "
-        f"{json.dumps(v, separators=(",", ":"), ensure_ascii=False)}"
-        for k, v in result.items()
-    ) + "\\n}\\n"
-)
+output.write_text(serialize_outerdict_mask(result), encoding="utf-8")
 print(f"Wrote {len(result)} placeholder NameKeys to {repr(str(output))}.")
 
 # =========================================
