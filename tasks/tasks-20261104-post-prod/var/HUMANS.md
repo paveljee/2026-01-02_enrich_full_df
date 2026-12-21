@@ -974,6 +974,186 @@ I’m a nonhuman model and cannot personally bear accountability. My statements 
 
 ## follow-up on revised
 
+### findings
+
+## User
+
+./logs/prepare-29-identity-evidence-20261219T125035Z.log.tgz
+
+## Assistant
+
+**We have a materially different assessment now.** I reviewed all 29 HCR records, all 28 supplied SSN profiles (26 proposed and two alternatives), and all 174 affiliation records.
+
+The diagnostic completed successfully. The problem is no longer merely obtaining three missing SSN InnerDicts. Several technically successful matches appear to be incorrect identities.
+
+## 1. The three unresolved researchers
+
+### Simon White — draw 168
+
+We have a promising new candidate.
+
+| Author ID | Evidence | Assessment |
+|---|---|---|
+| A5107907022 | Max Planck Institute for Astrophysics, 26 papers | Reject |
+| A5079556845 | Max Planck Institute for Astrophysics, 388 papers; galaxy formation publications | Reject |
+| **A5103207357** | Baylor College of Medicine, 9 papers; Wellcome Sanger Institute, 20; Helix, 29 | Investigate |
+
+Of the 22 original pre-filter candidates, **only A5103207357 has a Baylor College of Medicine affiliation**.
+
+This is consistent with the sampled Biology & Biochemistry researcher. We should establish why Step 9 eliminated this candidate and whether an enriched row survives elsewhere.
+
+### Baerbel-Maria Kurth — draw 257
+
+| Author ID | Works | Citations | Robert Koch Institute papers |
+|---|---:|---:|---:|
+| **A5111419433** | 87 | 3,857 | 34 |
+| A5112689466 | 51 | 1,880 | 38 |
+| A5107796900 | 1 | 0 | 0 |
+
+The evidence supports retaining your manually vetted `A5111419433`. The second profile may represent a split identity, but we should not merge them on this evidence alone.
+
+**Targeted enrichment is justified for the vetted ID.**
+
+### Paul Allen — draw 286
+
+The evidence strongly supports replacing `A5029257839` with **`A5058678580`**.
+
+The latter has 147 Teagasc-associated papers. Four of its five reported top publications concern meat quality, including turkey, lamb, pork and beef.
+
+The fifth concerns ophthalmology, suggesting possible profile contamination. Nevertheless, the agricultural identity is strongly supported.
+
+## 2. Consolidated assessment of all 29
+
+These are provisional assessments, not final approvals.
+
+| Assessment | Count |
+|---|---:|
+| Provisionally supported | 16 |
+| Plausible, further corroboration needed | 4 |
+| Suspected mismatches | 4 |
+| Strongly conflicting identities | 2 |
+| Previously unresolved | 3 |
+| **Total** | **29** |
+
+### Provisionally supported — 16
+
+| Researcher | Supporting evidence |
+|---|---|
+| Hidenori Arai | National Center for Geriatrics and Gerontology; geriatrics |
+| Mark A. Bradford | Yale; soil ecology |
+| Nicholas C. Turner | Institute of Cancer Research and Royal Marsden; oncology |
+| Ye Wang | Xiamen University; catalysis |
+| Yong-Sheng Hu | Chinese Academy of Sciences; batteries |
+| Michael T. Heneka | Luxembourg and Massachusetts; neurodegeneration |
+| Huaiyu Y Mi | University of Southern California; PANTHER |
+| Rasmus Nielsenlo | Berkeley; population genetics |
+| Anne M. Fagan | Washington University; Alzheimer's disease |
+| Theo Bestebroer | Erasmus; virology |
+| Hao Wang | Southern Queensland; materials science |
+| Wei Lu | Michigan; semiconductor physics |
+| Yulin Chen | Oxford; condensed-matter physics |
+| Athanasios Vasilakos | Western Macedonia; computer science |
+| Mingxian Liu | Tongji; materials research |
+| Yuen Wu | USTC; chemistry |
+
+### Further corroboration needed — 4
+
+| Draw | Researcher | Concern |
+|---|---|---|
+| pilot.1 | Bin Gao | Rice versus predominantly Florida. Previously manually vetted; retain pending reconciliation. |
+| 1 | Andrew P Morris | Dundee absent from top institutions, although genetics aligns. Three awards removed. |
+| 48 | Yu Wang | CAS affiliation agrees, but the publication profile mixes chemistry, genetics and epidemiology. |
+| 78 | Jun Wang | Genomics aligns, but Macau University and iCarbonX are absent from the top institutions. |
+
+### Suspected mismatches — 4
+
+| Draw | Researcher | HCR affiliation | Proposed profile |
+|---|---|---|---|
+| 90 | Fei Wang | Fudan | Xi'an Jiaotong; machine learning |
+| 101 | Peng Wang | Nanjing Agricultural University | Shandong; photocatalysis |
+| 153 | Wei Gong | Imperial College London | Wuhan; remote sensing |
+| 267 | Qian Chen | Suzhou University | Nanjing University of Science and Technology; imaging |
+
+An affiliation discrepancy alone is insufficient to reject these. We need competing candidate evidence.
+
+### Strongly conflicting identities — 2
+
+**Qiao Zhang, draw 15:** the proposed profile is Shi Zhang Qiao, predominantly University of Adelaide and University of Queensland. The sampled affiliation is University of California System. The proposed resolution would additionally import 19 award rows. I would not accept this assignment.
+
+**Luis Martinez, draw 47:** the sampled researcher is a computer scientist affiliated with Jaen and Ulster. The proposed profile is José Luis Martínez, a Madrid-based researcher publishing on antibiotic resistance. I would reject this assignment.
+
+## 3. Implication for our approach
+
+OpenAlex top-result matching remains useful for generating proposals. It is demonstrably insufficient as an authoritative identity resolver.
+
+There is a second issue: correcting an author ID can change the XLSX alias grouping. Conversely, two different researchers can share an identical NameKey. We must inspect actual award-row membership alongside SSN identity.
+
+**I would not edit the draft or implement freeze yet.**
+
+## 4. Next step
+
+Let's retrieve the competing enriched candidates, alongside the actual award rows behind all 46 NameKeys in the proposed groups. This should allow us to assess replacements without repeatedly requesting individual profiles.
+
+The following is read-only against the donor database, requires no API requests, and writes one diagnostic JSON artifact. I checked the SQL and parameter bindings synthetically.
+
+```bash
+run="prepare-29-candidate-evidence-$(date -u +%Y%m%dT%H%M%SZ)"
+
+script -a "./logs/${run}.log" pixi run -q -e detour-ai-augment python -c '
+import ast, csv, json, sys
+from pathlib import Path
+import src.helpers.schema as s
+from src.detours.detour_match_ineligible_29.helpers import read_json, source_db, verify
+from src.detours.detour_match_ineligible_29.helpers.vars import DONOR, MODE3, REPORT
+
+with REPORT.open(encoding="utf-8", newline="") as f:
+    rows = list(csv.DictReader(f, delimiter="\t"))
+
+keys = {k for r in rows for k in json.loads(r["Aliases"])}
+pairs = {(v["ktp.first_name"], v["ktp.last_name"]) for v in map(json.loads, keys)}
+removed = {(f, n) for r in rows for f, _, n in ast.literal_eval(r["XLSX removed"])}
+probe = ["A5103207357", "A5111419433", "A5112689466", "A5107796900"]
+cfg = read_json(MODE3)
+
+with source_db(verify(Path(cfg["db_file"]), DONOR), duckdb_config={}) as db:
+    ssn = db.execute(f"""
+        SELECT "ktp.namekey", "ktp.fragment", "ssnad.display_name",
+               "ktp.ssn_sum_hit_1pct", "ktp.ssn_top_institutions",
+               "ktp.ssn_top_papers_hit_1pct"
+        FROM {s.PARQUET_LEGACY_ROWS_INNERDICT_TABLE}
+        WHERE "ktp.namekey" IN (SELECT unnest(?))
+           OR "ktp.fragment" IN (SELECT unnest(?))
+    """, [sorted(keys), probe]).fetchall()
+
+    hcr = [r for r in db.execute(f"""
+        SELECT "ktp.filename", "ktp.fragment", "ktp.first_name", "ktp.last_name",
+               "ktp.draw_number", "hcr.category", "ktp.hcr_primary_affiliations",
+               "ktp.hcr_secondary_affiliations"
+        FROM {s.SAMPLES_VIEW}
+    """).fetchall() if r[2:4] in pairs or r[:2] in removed]
+
+    hits = db.execute(f"""
+        SELECT authorid, name_key, "ktp.ssn_sum_hit_1pct"
+        FROM {s.PARQUET_AUTHOR_HIT_AGG_TABLE}
+        WHERE authorid IN (SELECT unnest(?))
+    """, [probe]).fetchall()
+
+with open(sys.argv[1], "x", encoding="utf-8") as f:
+    json.dump(dict(ssn=ssn, hcr=hcr, hits=hits), f, ensure_ascii=False)
+
+print("NameKeys:", len(keys), "SSN:", len(ssn), "HCR:", len(hcr), "Hit totals:", hits)
+' "tmp/${run}.json"
+
+tar -czf "./logs/${run}.log.tgz" -C ./logs "${run}.log"
+tar -czf "./tmp/${run}-artifacts.tgz" -C ./tmp "${run}.json"
+```
+
+I await both archives. No production code changes have been made during this assessment.
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+### status update
+
 As of `1be59f5`, against the revised proposal in [HUMANS.md](tasks/tasks-20261104-post-prod/var/HUMANS.md#L481), **we are at the intersection of §3B and §4.** Collection is complete. Manual identity reconciliation and source collation are underway.
 
 ## 1. Progress against the revised proposal
