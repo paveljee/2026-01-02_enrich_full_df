@@ -161,7 +161,8 @@ def donor_rows(
 
     ```
     (
-        aliases,  # k: approved authorid; v: namekeys resolving to it, in draw order
+        aliases,  # k: approved authorid; 
+                  # v: pop namekeys resolving to it in draft mask, in draw order
         origins,  # k: alias namekey; v: sourcekeys of its originating xlsx rows
         xlsx,  # k: alias namekey; v: all its xlsx innerdicts before v3 filtering
         donor_ssns_for_target,  # k: target namekey; v: (d, ssn[d]),
@@ -240,29 +241,36 @@ def collate(
     data: _DonorRows,
 ) -> tuple[list[AiAugmentSingularOuterDict], list[list[_ReportCell]]]:
     aliases, origins, xlsx, donors = data
+    # mapping from sourcekey to draw
     sample_draws = {(file, row): draw for file, row, draw, first, last in sample}
-    resolved = []
+    resolved = []  # of AiAugmentSingularOuterDict
     report: list[list[_ReportCell]] = [[
         "Draw", "NameKey", "Category", "Original ID", "OpenAlex", "Selected ID", "Reason",
         "Original SSN count", "In original SSN", "SSN source", "Draw-first", "Aliases",
         "XLSX added", "XLSX removed",
     ]]
-    for k, b in targets.items():
-        author = approved[k]
-        group = aliases[author]
-        awards: dict[_SourceKey, InnerDict] = {}
-        for alias in group:
+    for k, b in targets.items():  # k: namekey str, 
+                                  # b: AiAugmentSingularOuterDict from the 307 database
+        author = approved[k]  # authorid from draft mask file
+        group = aliases[author]  # all pop namekeys resolving to approved[k]
+                                 # according to draft mask, in draw order
+        awards: dict[_SourceKey, InnerDict] = {}  # collect xlsx rows
+        for alias in group:  # go over all pop namekeys for approved[k] above
+            # filter out non-v3 xlsx matches coming from all-mode3 db
             rows = xlsx_v3_innerdicts(NameKey.from_json_key(alias), xlsx[alias])
+            # cross-check these, as source keys, against all-mode3's step 5 view
             require(Counter(map(source_key, rows)) == Counter(origins[alias]),
                     f"XLSX coverage: {alias}")
             for row in rows:
+                # format each row as sourcekey
                 file, kind, number = source_key(row)
                 require((file, kind, number) not in awards,
                         f"Conflicting XLSX source: {file}, {number}")
+                # if drawn amongst 310, get it
                 draw = sample_draws.get((file, number))
                 awards[file, kind, number] = row.model_copy(update={
                     "data": row.data | {DRAW_LABEL: draw if draw == b.draw_number else None}
-                })
+                })  # else replace all-mode3's draw with None
         prior = set(map(source_key, b.xlsx_innerdicts))
         source, candidates = donors.get(k, ("MISSING", ()))
         selected = (FragmentType.AUTHOR_ID.value, author)
