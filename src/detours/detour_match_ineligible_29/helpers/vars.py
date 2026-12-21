@@ -15,6 +15,7 @@ from src.helpers.vars import (
 BASE = Path("config_ai_augment_prod_20261125.json")
 REPL = Path("config.repl.json")
 MODE3 = Path("config.repl.all_mode3.json")
+CONFIG_MODE3_HASH = "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52bd309"
 HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"
 LOG = Path("data/openalex_author_search_log_population_20261218.jsonl")
 LOG_KEY = "openalex_author_search_log_population"

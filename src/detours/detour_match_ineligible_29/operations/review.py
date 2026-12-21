@@ -51,6 +51,7 @@ from src.helpers.vars import (
 from ..helpers import read_json, require, source_db, verify, write
 from ..helpers.vars import (
     AUTHOR_ID_PATTERN,
+    CONFIG_MODE3_HASH,
     DONOR,
     DRAFT,
     LOG,
@@ -80,6 +81,7 @@ def mask_ids(
     mask: Mapping[str, list[dict[str, Any]]], targets: Mapping[str, AiAugmentSingularOuterDict],
     *, filename: str,
 ) -> dict[str, str]:
+    """Returns:  `k: namekey str; v: authorid str`"""
     require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
     result = {}
     for key, rows in mask.items():
@@ -144,6 +146,29 @@ def donor_rows(
     ids: Mapping[str, str | None],
     approved: Mapping[str, str],
 ) -> _DonorRows:
+    """Arguments:
+    
+    ```
+    (
+        conn,  # conn to established all mode3 DB
+        sample,  # passed along from `collect`
+        registry,  # passed along from `collect`
+        ids,  # passed along from `collect`
+        approved,  # 29 `namekey: authorid` manual, enriched with ox pop log
+    ```
+
+    Returns: 
+
+    ```
+    (
+        aliases,  # k: approved authorid; v: namekeys resolving to it, in draw order
+        origins,  # k: alias namekey; v: sourcekeys of its originating xlsx rows
+        xlsx,  # k: alias namekey; v: all its xlsx innerdicts before v3 filtering
+        donor_ssns_for_target,  # k: target namekey; v: (d, ssn[d]),
+                                # where d is preferred donor namekey
+    )
+    ```
+    """
     counts = conn.execute(f"""
         SELECT (SELECT count(*) FROM {POPULATION_TABLE}),
                (SELECT count(*) FROM {OUTERDICT_STUB_TABLE}),
@@ -162,23 +187,28 @@ def donor_rows(
     aliases: defaultdict[str, list[str]] = defaultdict(list)
     origins: defaultdict[str, list[_SourceKey]] = defaultdict(list)
     order: dict[str, str] = {}
-    wanted = set(approved.values()) - {""}
+    wanted = set(approved.values()) - {""}   # set of approved authorids
     remaining = set(sample)
     draws = conn.execute(SAMPLES_SQL).fetchall()
     require(len(draws) == 59665, "Incomplete all-mode3 population")
-    for filename, fragment, draw, first, last in draws:
+    for filename, fragment, draw, first, last in draws:  # go over ALL pop rows!
         if draw.startswith(DRAW_PILOT_PREFIX) or int(draw) <= 300:
             remaining.remove((filename, fragment, draw, first, last))
         if first and last:
+            # first and last for row in namekey format
             key = NameKey(first_name=first, last_name=last).to_json_key()
+            # always use the draw-first namekey
             order[key] = min(order.get(key, draw), draw, key=_draw_sort_key)
-            if approved.get(key, ids[key]) in wanted:
+            # authorid from approved, or if None, then from ox pop searches
+            approved_or_top_id = approved.get(key, ids[key])
+            if approved_or_top_id in wanted:
+                # sourcekey for each xlsx row having this authorid
                 origins[key].append((filename, FragmentType.EXCEL_ROW.value, fragment))
     require(not remaining and order.keys() == ids.keys(), "Population or sample lineage mismatch")
     for k in sorted(order, key=lambda k: _draw_sort_key(order[k])):
-        author = approved.get(k, ids[k])
+        author = approved.get(k, ids[k])  # authorid
         if author is not None and author in wanted:
-            aliases[author].append(k)
+            aliases[author].append(k)  # k: preferred authorid; v: alias authorids
 
     xlsx = load_rows(conn, XLSX_INNERDICT_TABLE, XlsxMatchProcedure(),
                      {k for group in aliases.values() for k in group})
@@ -190,14 +220,15 @@ def donor_rows(
     """, [list(approved.values())]).fetchall()
     donors: defaultdict[str, list[str]] = defaultdict(list)
     for author, key in hits:
-        donors[author].append(key)
+        donors[author].append(key)  # k: authorid; v: matching namekeys
     best = {}
     for k, author in approved.items():
         if donors[author]:
             best[k] = min(donors[author], key=lambda d: (d != k, d not in aliases[author],
                                                         _draw_sort_key(order[d]), d))
     ssn = load_rows(conn, PARQUET_INNERDICT_TABLE, ParquetMatchProcedure(), set(best.values()))
-    return aliases, origins, xlsx, {k: (d, ssn[d]) for k, d in best.items()}
+    donor_ssns_for_target = {k: (d, ssn[d]) for k, d in best.items()}
+    return aliases, origins, xlsx, donor_ssns_for_target
 
 
 def collate(
@@ -265,21 +296,24 @@ def review(
     sample: Sequence[tuple[Any, ...]],
     registry: set[tuple[str, str]],
 ) -> None:
+    """See `collect` for provenance and description of inputs."""
     entry = files[MASK_KEY]
     mask_path = verify(Path(entry[RESOURCE_PATH_KEY]), entry[RESOURCE_SHA256_KEY])
     mask = read_json(mask_path)
     require(entry[RESOURCE_SHA256_KEY] == START, "Expected the six-ID starting mask")
+    # original contains 29 `namekey: authorid` manually vetted or empty str
     original = proposed_mask(mask, targets, ids)
     if not DRAFT.exists():
         write(DRAFT, serialize_outerdict_mask(mask))
+    # approved contains 29 `namekey: authorid` from ox pop search log
     approved = mask_ids(read_json(DRAFT), targets, filename=LOG.name)
+    # the below safeguards against approved differing from original
     require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
     require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
             "Conflicting targets share an author ID; review the draft")
-    source = read_json(verify(
-        MODE3, "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52bd309",
-    ))
-    # to codex: add here a prompt to user that warns 
+    # hardcoded hash sum of mode 3 config file
+    source = read_json(verify(MODE3, CONFIG_MODE3_HASH))
+    # codex added below a prompt to user that warns 
     # this is resource greedy, do they wish to proceed
     if input(
         "Reading the all-mode3 donor database with DuckDB defaults may use substantial "

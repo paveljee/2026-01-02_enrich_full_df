@@ -133,7 +133,7 @@ def top_id(record: HttpRequestLogRecord) -> str | None:
 
 
 def searches(keys: Collection[str], collect: bool) -> dict[str, str | None]:
-    queries = {}
+    queries = {}  # k: namekey string; v: redacted query
     joined = set()
     for key in keys:
         nk = NameKey.from_json_key(key)
@@ -142,9 +142,9 @@ def searches(keys: Collection[str], collect: bool) -> dict[str, str | None]:
             first_name=nk.first_name, last_name=nk.last_name, api_key="REDACTED",
         )
         queries[key] = redact_http_request_log_query(q)
-    cache: dict[str, str | None] = {}
+    cache: dict[str, str | None] = {}  # k: redacted query; v: top authorid
     expected = set(queries.values())
-    if LOG.exists():
+    if LOG.exists():  # if reading from file
         with LOG.open(encoding=TEXT_ENCODING) as stream:
             for number, line in enumerate(stream, 1):
                 record = HttpRequestLogRecord.model_validate_json(line)
@@ -163,7 +163,7 @@ def searches(keys: Collection[str], collect: bool) -> dict[str, str | None]:
     if missing and input("Proceed with these OpenAlex searches? [y/N] ").strip().lower() != "y":
         raise SystemExit("Cancelled before any OpenAlex requests")
     api_key = ox._api_key_from_env(Path(".env")) if missing else None
-    for key, redacted in queries.items():
+    for key, redacted in queries.items():  # will make live OX requests
         if redacted in cache:
             continue
         nk = NameKey.from_json_key(key)
@@ -192,6 +192,19 @@ def collect(operation: str) -> tuple[
     list[tuple[Any, ...]],
     set[tuple[str, str]],
 ]:
+    """Returns:
+    
+    ```
+    (
+        files,  # inventory of hashes from main repl config
+        targets,  # the 29 ineligible namekeys as strings
+        ids,  # full 19710 (distinct queries from 19786);
+              # k: namekey str; v: top id str | None
+        sample,  # full samples_with_names view as list[tuple];
+                 # it has: sourcekey, namekey, draw number
+        registry,  # full registered_resources table as list[tuple]
+    )
+    ```"""
     # read 20261125 prod ai augment config
     config = read_json(BASE)  # read_json is readonly
     # read inventory of hashes from main repl config
