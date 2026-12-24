@@ -1273,6 +1273,417 @@ That is precisely where we are now.
 I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
 
 
+### what unresolved means
+I reread the current [review.py](src/detours/detour_match_ineligible_29/operations/review.py) at `a24725e`, including your updated `donor_rows()`.
+
+The key distinction is that **`collate()` resolves a researcher against an already selected author ID. It does not determine whether that author ID belongs to the correct researcher.**
+
+## 1. Arguments — lines 234–241
+
+```python
+def collate(
+    targets: Mapping[str, AiAugmentSingularOuterDict],
+    ids: Mapping[str, str | None],
+    original: Mapping[str, str],
+    approved: Mapping[str, str],
+    sample: Sequence[tuple[Any, ...]],
+    data: _DonorRows,
+) -> tuple[list[AiAugmentSingularOuterDict], list[list[_ReportCell]]]:
+```
+
+| Argument | Contents |
+|---|---|
+| `targets` | The 29 original sampled blueprints, keyed by serialized NameKey. |
+| `ids` | All 19,786 population NameKeys mapped to their respective OpenAlex top author ID or `None`, derived from 19,710 distinct searches. |
+| `original` | The 29 author IDs from the six-ID starting mask: six nonempty strings, 23 empty strings. |
+| `approved` | The 29 author IDs read from the current draft, including any manual edits. May contain empty strings. |
+| `sample` | The original 310 sampled award rows from `samples_with_names`. |
+| `data` | The four-tuple returned by `donor_rows()`. |
+
+Note that `approved` is a variable name, not evidence of human approval.
+
+## 2. Initialization — lines 242–249
+
+```python
+aliases, origins, xlsx, donors = data
+```
+
+Unpacks the return value of `donor_rows()`.
+
+Importantly, **`donors` here is what you now call `donor_ssns_for_target` inside `donor_rows()`**. It is not the intermediate `donors` dictionary inside that function.
+
+```python
+sample_draws = {(file, row): draw for file, row, draw, first, last in sample}
+```
+
+Creates a lookup from an original award's filename and row number to its qualitative sample draw number.
+
+For example:
+
+```python
+("2018_HCR.xlsx", 1234): "168"
+```
+
+This example is illustrative. `first` and `last` are unpacked but unused.
+
+```python
+resolved = []
+```
+
+Accumulates successfully reconstructed `AiAugmentSingularOuterDict` objects.
+
+```python
+report: list[list[_ReportCell]] = [[
+    ...
+]]
+```
+
+Initializes the report with its header row. One additional row will be appended for each target, including unresolved targets.
+
+## 3. Iterate over the 29 — lines 250–253
+
+```python
+for k, b in targets.items():
+```
+
+- `k`: original sampled NameKey as a JSON string.
+- `b`: its original `AiAugmentSingularOuterDict` from the 307 database.
+
+```python
+author = approved[k]
+```
+
+Get the selected author ID from the draft. This is the authoritative ID **for this execution**.
+
+```python
+group = aliases[author]
+```
+
+Get all population NameKeys resolving to this ID, ordered by earliest draw.
+
+This includes the target itself when its selected author ID is nonempty.
+
+For example, for the current Rasmus Nielsenlo proposal, conceptually:
+
+```python
+author = "A5088476239"
+group = ["Rasmus Nielsenlo", "Rasmus Nielsen"]
+```
+
+The actual elements are serialized NameKeys.
+
+If `author == ""`, the `defaultdict(list)` provides an empty group.
+
+```python
+awards: dict[_SourceKey, InnerDict] = {}
+```
+
+Initialize the new collection of XLSX InnerDicts for this researcher, indexed by SourceKey.
+
+## 4. Collate XLSX evidence — lines 254–265
+
+```python
+for alias in group:
+```
+
+Visit every population NameKey assigned to the selected author ID.
+
+```python
+rows = xlsx_v3_innerdicts(NameKey.from_json_key(alias), xlsx[alias])
+```
+
+Take that alias's original Step 7 XLSX InnerDicts from the all-mode3 database and apply [XLSX v3](src/helpers/name_matching.py#L52).
+
+Specifically:
+
+- Retain only rows whose original first and last names literally equal the alias.
+- Discard other fuzzy matches.
+- Replace the old matching metadata with v3 metadata.
+
+```python
+require(Counter(map(source_key, rows)) == Counter(origins[alias]),
+        f"XLSX coverage: {alias}")
+```
+
+Independently verify that the recovered XLSX SourceKeys correspond exactly to the originating award rows identified from the all-mode3 `samples_with_names` view.
+
+`Counter` checks multiplicity as well as membership.
+
+A discrepancy raises an exception. It does **not** produce `Unresolved`.
+
+```python
+for row in rows:
+```
+
+Iterate over those recovered XLSX InnerDicts.
+
+```python
+file, kind, number = source_key(row)
+```
+
+Extract the three components of an XLSX SourceKey:
+
+```python
+("2018_HCR.xlsx", "excel_row", 1234)
+```
+
+```python
+require((file, kind, number) not in awards,
+        f"Conflicting XLSX source: {file}, {number}")
+```
+
+Ensure that no award is being incorporated twice, including across different aliases.
+
+Again, failure raises an exception rather than producing `Unresolved`.
+
+```python
+draw = sample_draws.get((file, number))
+```
+
+Look for this award in the **original 310-row sample**.
+
+- If present, retrieve its original sample draw.
+- Otherwise, obtain `None`.
+
+```python
+awards[file, kind, number] = row.model_copy(update={
+    "data": row.data | {DRAW_LABEL: draw if draw == b.draw_number else None}
+})
+```
+
+Copy the XLSX InnerDict into the new collection, replacing its draw field.
+
+Retain the draw only if it equals the original target researcher's draw. Otherwise set it to `None`.
+
+This prevents importing all-mode3 population draws or another sampled researcher's draw into the reconstructed card.
+
+## 5. Establish prior XLSX evidence — line 266
+
+```python
+prior = set(map(source_key, b.xlsx_innerdicts))
+```
+
+Extract the SourceKeys of the original sampled blueprint's XLSX InnerDicts.
+
+This is used for reporting differences, not for deciding which XLSX rows to retain.
+
+We now have:
+
+- `prior`: original XLSX SourceKeys.
+- `awards.keys()`: reconstructed XLSX SourceKeys.
+
+## 6. Locate the authoritative SSN evidence — lines 267–270
+
+**This is the decisive part for understanding `Unresolved`.**
+
+```python
+source, candidates = donors.get(k, ("MISSING", ()))
+```
+
+Recall the return value of `donor_rows()`:
+
+```python
+donor_ssns_for_target = {k: (d, ssn[d]) for k, d in best.items()}
+```
+
+Therefore:
+
+- `source`: the preferred donor NameKey as a JSON string.
+- `candidates`: **all** SSN InnerDicts under that donor NameKey.
+
+If no donor was found:
+
+```python
+source = "MISSING"
+candidates = ()
+```
+
+```python
+selected = (FragmentType.AUTHOR_ID.value, author)
+```
+
+Construct the identity of the SSN fragment we are seeking.
+
+For example:
+
+```python
+("author_id", "A5088476239")
+```
+
+```python
+own = [r for r in b.ssn_innerdicts if source_key(r)[1:] == selected]
+```
+
+Search the **original sampled blueprint's SSN InnerDicts** for the selected author ID.
+
+Recall:
+
+```python
+def source_key(inner: InnerDict) -> _SourceKey:
+    d = inner.data
+    return d[KTP_FILENAME_COL], d[KTP_FRAGMENT_TYPE_COL], d[KTP_FRAGMENT_COL]
+```
+
+The slice `[1:]` discards the filename and retains:
+
+```python
+(fragment_type, fragment)
+```
+
+Thus `own` contains only original SSN InnerDicts whose fragment type is `author_id` and whose fragment equals the selected ID.
+
+```python
+matches = own or [r for r in candidates if source_key(r)[1:] == selected]
+```
+
+Python's `or` returns the first truthy operand.
+
+Consequently:
+
+- If `own` is nonempty, use it. Do not even evaluate the donor list comprehension.
+- Otherwise, search the preferred donor's SSN InnerDicts for the selected author ID.
+- If neither provides a match, `matches == []`.
+
+The original 307 database therefore takes precedence over the all-mode3 donor database.
+
+## 7. Prepare the report — lines 271–276
+
+```python
+reason = "manual" if original[k] else "OpenAlex" if author == ids[k] else "review override"
+```
+
+Equivalent to:
+
+```python
+if original[k]:
+    reason = "manual"
+elif author == ids[k]:
+    reason = "OpenAlex"
+else:
+    reason = "review override"
+```
+
+This describes the provenance of the author-ID decision, not the provenance of the SSN InnerDict.
+
+```python
+assert b.ai_augment_ineligibility_category is not None
+```
+
+The original blueprint must have an ineligibility category. This is also necessary for accessing `.value` on the next line.
+
+```python
+report.append([b.draw_number, k, b.ai_augment_ineligibility_category.value,
+               original[k], ids[k], author, reason, len(b.ssn_innerdicts), bool(own),
+               "sample" if own else source, group[0] if group else "", json.dumps(group),
+               sorted(awards.keys() - prior), sorted(prior - awards.keys())])
+```
+
+Each expression corresponds to one TSV column:
+
+| Expression | Column meaning |
+|---|---|
+| `b.draw_number` | Original sample draw |
+| `k` | Original NameKey |
+| `b.ai_augment_ineligibility_category.value` | Original ineligibility classification |
+| `original[k]` | Starting manual ID |
+| `ids[k]` | Fresh OpenAlex top ID |
+| `author` | Currently selected ID |
+| `reason` | How that ID was selected |
+| `len(b.ssn_innerdicts)` | Original number of SSN candidates |
+| `bool(own)` | Whether the selected ID occurs in the original sampled SSN evidence |
+| `"sample" if own else source` | Original sample, preferred donor NameKey, or `MISSING` |
+| `group[0] if group else ""` | Draw-earliest NameKey in the author-ID group |
+| `json.dumps(group)` | All NameKeys in that group |
+| `sorted(awards.keys() - prior)` | Newly incorporated XLSX SourceKeys |
+| `sorted(prior - awards.keys())` | Removed XLSX SourceKeys |
+
+Notice that the report row is appended **before** checking whether resolution succeeded.
+
+## 8. What `Unresolved` actually means — lines 277–278
+
+```python
+if not author or not matches:
+    print("Unresolved:", k, author)
+```
+
+There are exactly two conditions, either of which is sufficient:
+
+1. **No author ID was selected** — the draft entry contains an empty author ID.
+2. **No corresponding enriched SSN InnerDict was found** — neither the original sampled blueprint nor the preferred donor supplied an InnerDict matching the selected author ID.
+
+| Selected ID | Original SSN match | Donor SSN match | Outcome |
+|---|---|---|---|
+| Empty | — | — | Unresolved |
+| Present | Yes | Not consulted | Use original |
+| Present | No | Yes | Use donor |
+| Present | No | No | Unresolved |
+
+Multiple matching InnerDicts are a separate failure: the immediately subsequent `require(len(matches) == 1, ...)` raises an exception.
+
+### Applied to our actual 29
+
+All three unresolved researchers satisfy **condition 2**, not condition 1.
+
+| Researcher | Selected ID | Original SSN count | `own` | `candidates` | `matches` |
+|---|---|---:|---|---|---|
+| Simon White | A5107907022 | 1 | `[]` | `()` | `[]` |
+| Baerbel-Maria Kurth | A5111419433 | 0 | `[]` | `()` | `[]` |
+| Paul Allen | A5029257839 | 9 | `[]` | `()` | `[]` |
+
+Our subsequent diagnostics established that all three IDs exist in the raw SciSciNet author-details Parquet.
+
+**Thus `Unresolved` means that the selected identity cannot currently be backed by a matching, already-materialized SSN InnerDict in either database.** It does not mean the researcher is absent from SciSciNet, nor that the selected ID is necessarily incorrect.
+
+Conversely, `Resolved` does not establish that the selected identity is scientifically correct. Qiao Zhang and Luis Martinez demonstrate exactly that distinction.
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+### why those three did not resolve
+**Pavel:** re one of your previous messages where you wrote, "All three unresolved researchers satisfy condition 2, not condition 1." so basically it means that an author ID was established in the draft (manual or OX top-name search match if manual is missing) yet no SSN innerdicts were found from sample nor population DB. this is why they are marked unresolved. yet you claim that the author IDs are actually present in the raw parquet but they were just not matched.. because why?
+
+**GPT:**
+
+Correct, with one qualification: no SSN InnerDict **corresponding to the selected author ID** was found. White and Allen do have other SSN InnerDicts.
+
+### Why were these IDs not matched?
+
+Because the main pipeline's Step 9 establishes its initial pool of SSN candidates **by name, not by author ID**.
+
+Specifically, [step_09_match_parquet.py:727](src/steps/step_09_match_parquet.py#L727) performs an equality join:
+
+```sql
+ON u."ktp.alt_name" = n.match_key_norm
+```
+
+Both databases used `ssn_name: 2`. This rule lowercases names, removes accents, replaces punctuation with spaces and normalizes whitespace. It does not perform fuzzy matching, expand initials or transliterate German umlauts into digraphs.
+
+I rechecked the actual indexed names in your `124318Z` diagnostic.
+
+| Sampled researcher | Normalized HCR name | Selected ID | Indexed SSN names (representative) |
+|---|---|---|---|
+| Simon White | `simon white` | A5107907022 | `s d m white` |
+| Baerbel-Maria Kurth | `baerbel maria kurth` | A5111419433 | `barbel maria kurth` |
+| Paul Allen | `paul allen` | A5029257839 | `paul a heidenreich`, `paul heidenreich` |
+
+None admits an equality match.
+
+Furthermore, your `123821Z` diagnostic established that none of these three author IDs matched **any other population NameKey either**. All three were absent from `ssn_author_matches`, the earliest matching table.
+
+Consequently, they never reached hit aggregation, candidate selection, OpenAlex confidence checking or SSN enrichment.
+
+### The underlying reasons differ
+
+- **White:** the selected ID represents an astrophysics profile, inconsistent with our Baylor biochemistry researcher.
+- **Kurth:** the selected ID appears appropriate, but `ä → a` under normalization, whereas the HCR spelling uses `ae`. A genuine limitation of SSN name matching v2.
+- **Allen:** the selected ID represents Paul A. Heidenreich in the SciSciNet snapshot. An incorrect identity assignment.
+
+**The December OpenAlex population search happens independently of, and after, the original pipeline run.** It can therefore propose author IDs which exist in the raw Parquet but never qualified for inclusion in the original SSN InnerDict tables.
+
+That is exactly what happened here.
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
 [paveljee]: https://github.com/paveljee
 
 [rollout]: ../../../chats/chats-20261104-post-prod/rollout-2026-12-18T16-37-17-01a28a03-d704-7bd1-9fd5-29469b7a3d90/
