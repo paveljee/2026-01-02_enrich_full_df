@@ -284,7 +284,16 @@ def collate(
                        sorted(awards.keys() - prior), sorted(prior - awards.keys())])
         if not author or not matches:
             print("Unresolved:", k, author)
+            # | Selected ID | Original SSN match | Donor SSN match | Outcome |
+            # |---|---|---|---|
+            # | Empty | — | — | Unresolved |
+            # | Present | Yes | Not consulted | Use original |
+            # | Present | No | Yes | Use donor |
+            # | Present | No | No | Unresolved |
             continue
+        # Multiple matching InnerDicts are a separate failure: 
+        # the immediately subsequent `require(len(matches) == 1, ...)` 
+        # raises an exception.
         require(len(matches) == 1, f"Ambiguous SSN evidence: {k}, {author}")
         ssn = matches[0].model_copy(update={"data": matches[0].data | {DRAW_LABEL: b.draw_number}})
         ordered = sorted(awards.values(), key=lambda r: (r.data[DRAW_LABEL] is None, source_key(r)))
