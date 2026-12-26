@@ -2381,6 +2381,206 @@ No implementation changes have been made. I will wait for your approval.
 
 I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
 
+## follow-ups on new response
+## User
+
+your suggested changes to review operation are denied. as mentioned no substantial code changes are necessary. the review operation should suggest according to same rules, using donors etc. the constraint was that freeze op doesn't use donor, and for the already implemented code the constraint was notably different in my instruction.
+
+## Assistant
+
+I conflated the constraints on `review` and `freeze`. Your instruction distinguishes them explicitly.
+
+**Correction to §3B:** retain the existing `review` operation, including:
+
+- Existing OpenAlex suggestion logic.
+- Existing donor database access and verification.
+- Existing `donor_rows()` and `collate()` logic, including alias resolution and XLSX v3 comparisons.
+- Existing report generation and resolution assessment.
+
+The only surgical changes concern reading and carrying forward the expanded manual mask:
+
+- Recognize an existing single selected SSN among the other SourceKeys.
+- Where no single SSN is selected, apply the existing suggestion logic.
+- Preserve all other SourceKeys and their ordering when producing the suggested mask.
+- Adapt the checks that necessarily assume the historical six-ID mask structure and hash.
+
+**Correction to §4:** discontinuing donor-based resolution and XLSX v3 applies to the construction of the **final production cards by `freeze`**, not to the existing review machinery.
+
+`freeze` alone treats the completed manual mask as absolute truth, resolving against the sample database and, where necessary, the original SSN Parquets.
+
+The existing review machinery remains useful for producing suggestions and supporting evidence, even though its automated collation no longer determines production card membership.
+
+No implementation changes made. Awaiting approval.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+## User
+
+we're not interested in much of the review op anyway at this point. it should be optional or broken down ( you may not do it - only may add delimiting comments and i can review): DRAFT must still be written as it was, with the only change being that other innerdicts and order are now preserved. all the following stuff there was REPORT-only.
+
+## Assistant
+
+The distinction is clear now. `review` already consists of two logically separate stages:
+
+1. **DRAFT generation:** `proposed_mask()` and serialization to `DRAFT`. This is the part we still need. Preserve its existing behavior, extending it only to accommodate the other InnerDicts and preserve their ordering.
+2. **REPORT generation:** everything following DRAFT generation, including reading the draft back, donor resolution, alias analysis, XLSX v3 collation and TSV generation.
+
+The second stage is not a prerequisite for the first, nor for `freeze`.
+
+I propose adding delimiting comments around the REPORT-only portion of `review()`, identifying the proposed extraction boundary. I will leave the actual separation and decision about making it optional to you.
+
+No changes to the REPORT machinery itself.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
+## User
+
+re step 9, YES opealex requests should be made. yes zero hit are fine. the function should be DUMB - simply produce innerdict of required shape from parquets. work-title data are obtained as usual, just saved into a separate jsonl under ./data so they don't affect main pipeline, ensure this new file is included in the config json and properly registered.
+
+overall, your proposal is unnecessarily obsessive with redundant verification of same things at every step. avoid that. once verification done upstream once, trust it.
+
+## Assistant
+
+Revised §4C accordingly.
+
+### Direct SSN retrieval
+
+`ssn_innerdicts_by_author_id(author_ids: list[str])` simply produces fully enriched InnerDicts of the existing Step 9 shape for the supplied author IDs.
+
+- No name matching.
+- No candidate selection or OpenAlex author confidence gate.
+- No zero-hit exclusion.
+- Normal Step 9 enrichment, including OpenAlex work-title retrieval.
+
+Reuse the existing `chunk_openalex_work_title_paperids()`, `fetch_openalex_work_titles_batch()` and `openalex_work_title_rows_from_log()` machinery.
+
+Use a separate registered resource:
+
+```text
+data/openalex_paper_title_log_29_20261218.jsonl
+```
+
+Include its metadata in `config.repl.json`, following the existing registration conventions. Reuse previously obtained results and append new requests to this separate log. Report its updated SHA-256 for operator configuration updates.
+
+Neither the main pipeline's title log nor its Parquet read model is modified.
+
+Consequently, `freeze` is no longer necessarily offline on first execution.
+
+### Verification philosophy
+
+Remove redundant verification throughout the proposal.
+
+- Registration establishes resource integrity.
+- Existing derivation establishes the sampled population.
+- Manual review establishes source membership.
+- Source resolution establishes availability and uniqueness.
+- The existing data models establish structural validity.
+- The production loader verifies the frozen artifact's integrity.
+
+Downstream code trusts established upstream results. No repeated reconstruction of evidence or defensive duplication of existing checks.
+
+The previous corrections concerning DRAFT generation and REPORT separation also stand.
+
+No implementation yet.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
+## User
+
+"For each requested NameKey–SourceKey pair:" what is this complexity? it was clearly said that the lookup is under the sampled database, namekey-sourcekey pair. if unavailable, enlist to prompt user for parquet retrieval. should be dumb!
+
+you are not allowed to elaborate on any logic proposed in instructions! you must implement exactly, don't add contemplations of your own! if unsure, ask me!
+
+## Assistant
+
+Corrected §4A:
+
+For each requested NameKey–SourceKey pair:
+
+1. Look up the SourceKey under that exact NameKey in the sample database.
+2. If found uniquely, use the InnerDict.
+3. If ambiguous, raise.
+4. If unavailable, include the pair in the consolidated list for the Parquet retrieval prompt.
+
+No lookup under other NameKeys. No additional resolution logic.
+
+I will limit implementation to your explicit instructions and ask when something is unclear.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
+## User
+
+"Before AI augmentation, each of the 29 cards must contain exactly the ordered source information identified by the finalized manual OuterDict mask, with the original sampled DOCX linkage unchanged and exactly one genuine enriched SSN InnerDict corresponding to the reviewed author ID."
+
+replace with: Before AI augmentation, each of the 29 cards must contain exactly the ordered source information identified by the finalized manual OuterDict mask.
+
+## Assistant
+
+Revised acceptance criterion:
+
+> Before AI augmentation, each of the 29 cards must contain exactly the ordered source information identified by the finalized manual OuterDict mask.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
+## User
+
+so by that logic, under the new implemention, i expect the patched dashboard to identify 29 as eligible even if there are in the manual mask, say, multiple ssn innerdicts  per namekey or even extraneous xlsx rows added? the code would be dumb and silent on that, would it not?
+
+## Assistant
+
+Yes. Under the revised proposal, all 29 would be eligible even with multiple SSN InnerDicts or extraneous XLSX rows, provided their SourceKeys resolve uniquely.
+
+Neither `freeze` nor the Backend overlay would assess the scientific appropriateness of the mask's contents.
+
+The existing `AiAugmentSingularOuterDict` model permits multiple SSN and XLSX InnerDicts. The Dashboard checks eligibility by cohort, not by InnerDict counts.
+
+**The operator determines membership through the manual mask. The code reproduces it faithfully and silently.**
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
+## User
+
+this is acceptable. as such, all ops before freeze are suggestive only, while freeze is completely dumb and simply resolves the manual mask. in particular, precollect gives starting blueprint (dumb - simply what already we have in sample db); collect collects ox authorids (dumb - only collect for every pop-namekey and stop); review - now split in two, first op of these will produce suggested enriched/fixed blueprint that user may or may not review - has nothing to do with actual manual mask file except reading it; the second of these is simply report generation. does this or does it not align with how you saw it also?
+
+
+## Assistant
+
+Yes, exactly. Five logically distinct operations:
+
+| Operation | Purpose |
+|---|---|
+| `precollect` | Reproduce the existing sampled cards as an ordered SourceKey blueprint. |
+| `collect` | Collect OpenAlex author search results for every population NameKey. |
+| `review` — DRAFT | Read the manual mask and produce a separate suggested version, preserving other InnerDicts and ordering. |
+| `review` — REPORT | Generate the existing diagnostic report using donors, aliases, XLSX v3, etc. |
+| `freeze` | Resolve the finalized manual mask literally, obtaining missing SSN InnerDicts from the original Parquets as necessary. |
+
+**None of the preceding four operations is a prerequisite for `freeze`.** Their outputs are advisory. Only the finalized manual mask determines card membership.
+
+The DRAFT/REPORT separation remains comment-only on my side, pending your own extraction.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
 
 [paveljee]: https://github.com/paveljee
 
