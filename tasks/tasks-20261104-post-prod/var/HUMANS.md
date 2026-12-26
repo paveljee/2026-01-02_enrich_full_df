@@ -1684,6 +1684,704 @@ That is exactly what happened here.
 I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
 
 
+## new prompt
+i've reviewed your prior responses, in particular as captured under "follow-up on revised" in HUMANS.md. the overall takeaway for me is that unguided ox name author matching proved to be a bad idea, and this includes xlsx v3. this doesn't meant we're going to make sweeping changes. by contrast, we will proceed by making a few surgical changes, according the exact following items:
+
+- review of 29 pixi task has now been moved into a standalone file within this detour. see in --staged. complete the wiring of it to pyproject toml. also, make sure the new review of 29 py file has wiring to execute the new operation standalone, that is, the idea was that the review of 29 py file will function exactly as the prior pixi task and pixi task will simply invoke it, and so we hit both goals at once - we get ourselves a ready-to-use operation to use with main detour entrypoint and also we have preserved the legacy functionality exactly.  then also make a surgical change where precollect.py produces not empty innerdict list for each namekey but rather accurate copy of what was in sample db (that is, by extension, what _derive_ai_augment_singular_outerdicts returns). this should be a very dumb change reusing existing code, only slight touch being that serialization will happen to sourcekey for each innerdict, not full innerdict. order of innerdicts in that list should match exactly what we have in card - so basically this should be an exact json-formatted representation of an existing card from sample database for that namekey, where each innerdict is represented by sourcekey alone. that's it.
+
+- the detour operations stay as they are. apply only a surgical change: now when content is being carried over from the manual outerdict mask, make sure all content is carried forward, that is, all innerdicts and in the preserved order. mind that after "review of 29" task has been revised as i instructed above and after i've accepted it, i'll run it and then manually copy  the contents of the new manual_outerdict_mask_subset_x_29_blueprint into the manual mask, preserving the vetted authorids of course. overall, to clarify what i have in mind, i will take the blue print, manually review and edit, including removing by hand extra ssn innerdicts so only one best match remains, and also wiping the extraneous xlsx innerdicts. and so the detour operations should pick up that. logically, v3 xlsx does not apply anymore, and the detour's logic becomes even dumber in the respect that all of innerdicts are simply copied as they are in the mask. now, whenever ssn conditions are not satisfied (like what we have in current code - that is when there is no single selected ssn in the mask), then the code remains same in the sense that it applies the ox data. nothing changes there. and then the code produces a manual_outerdict_mask_20261218 with suggestions. so nothing changes here in the logic as well. as such, manual_outerdict_mask_20261218 remains the suggested version of manual mask where _everything_ is preserved except single ssn innerdict has been selected where possible - as i said, using all existing logic for this.
+
+- then the next operation will assume that user has reviewed manual_outerdict_mask_20261218 and borrowed what they see fit into manual mask file, and then manual mask file is considered completed. what the new op starts with it prompts user to confirm manual mask file is completed - and in fact the op should also register it as a proper registered resource, so that hash check is auto-executed; do this check before the prompting even. as usual, report all things done in the screen log clearly. and then when user confirms, the task goes ahead to do the actual surgical patching we planned at the _load_ai_augment_singular_outerdict_blueprints intervention point to unlock the 29 ineligible for runs. so when you come back with response to this message of mine, you should come with the whole implementation completed - i should be able to go in and rerun all commands, starting from precollect and up into review, then user will finalize manual mask, and then user must be able to run the final operation and then proceed to actual prod runs.
+
+note two things. as i said all changes stay surgical. if you find that you need to make a code rewrite anywhere, then odds are you're doing something wrong. the instructions above are specifically carefully designed to preserve the existing reviewed code unscathed and only develop on top of that.
+
+the other thing is we'll need logic to obtain a fully qualified ssn innerdict from the ssn v2 parquets directly, by authorid - we'll need this for namekeys where no matches like baerbel etc. this here should also be implemented surgically - we already have all the code we need for this in step 9, it just needs to be carefully isolated and functions reused for direct authorid retrieavals. make sure the code supports retrieval multiple authorids at once, in fact, the new function should only accept a list of authorids to get innerdicts for. note that you're not authorized to change step 9 itself - instead you should add clear comments delimiting what parts of code you propose should be isolated where, for markup of this use a git merge-like syntax so user can clearly see; the user will review and do the moving themself but you should prepare all the scaffolding for this already (that is, user should only need to review step 9 and make changes there - this may include getting some functions out of step 9 depending on scope of changes, $paveljee-code-review  will guide you on this in terms of what you should suggest). also make sure that the logic that does this retrieval actually does the proper registeredresource registration just like main pipeline before it uses these parquets; overall aim to reuse as much of main pipeline code as possible in this regard; if you clearly see some other part of main pipeline code should be helpfully isolated and reused, let me know in the same way - by inserting delimiting comments in main pipeline code which i will review and make all final determinations. and so then the idea is that when the final operation you've implemented above does the intervention, it directly can obtain the missing innerdicts from parquets using this function. as such, please make sure that the final operation does not depend on or know about the population db whatsoever - it should be very dumb in the sense that it takes the mask file as absolute truth, trusts it to contain sourcekeys that will resolve uniquely (and if they don't it raises), and it tries to resolve them from sample db first and if it fails to, i guess it should prompt the user clearly with a message along the lines of, for the following list of namekey-sourcekey pairs, sourcekey could not be resolved against db <db path>, would you like to try resolving against original parquets using def <def name>? note that operation should ensure that all of these sourcekeys to look up are collated into one list before prompting user, so that a single def call can solve this. also note that while the def as you implemented it, if you implemented correctly, will be agnostic to the type of source (i.e., any ktp filename or fragment type), in the operation itself locally restrict behaviour to only obtaining author_id from the specific ssn's vetted filename from main pipeline (also btw where in the detour code we have our detour-local implementation of sourcekeys, pls add a clear comment that we know that the SourceKey class is defined and unused here, because sadly it's deficient and we don't have capacity to properly wire it in there right now is out of scope, and so we intentionally use a replacement here).
+
+now please before doing any of that, do provide the completed revised proposal for what you intend to do moving forward. you should pick up from your judgment that "we are at the intersection of §3B and §4" and pick up from there, using HUMANS.md. in the new proposal, be sure to go over all the remaining points and how they're addressed/not addressed in the new proposal, and all the new points that are being added. i will then review and you will wait for my approval before we start implementing.
+
+## new response
+# Revised proposal: release the remaining 29 without rerunning the main pipeline
+
+**We are at the intersection of §3B and §4 of the revised proposal.** Collection is complete. Manual identity reconciliation and source resolution are underway.
+
+I recommend retaining the overall architecture of the revised proposal, with one substantive change: **the manual OuterDict mask becomes authoritative for the membership and ordering of all InnerDicts, not merely for the selection of SSN author IDs.**
+
+That removes the need for automated XLSX recovery and author-ID-based collation, while preserving the existing preparation work, the intended Backend intervention and the production deployment strategy.
+
+This proposal is against `27d9d42` and your currently staged changes.
+
+## 1. Where to intervene — unchanged
+
+The actual blocker remains upstream of IPC.
+
+The intervention belongs in `_load_ai_augment_singular_outerdict_blueprints()` in [`ai_augment_context.py`](src/detours/detour_ai_augment/src/backend/helpers/data_models/ai_augment_context.py#L464), immediately after the existing derivation.
+
+The original derivation, including all its assertions, remains intact.
+
+Neither the Dashboard eligibility checks nor `blueprint_for_namekey()` needs to change.
+
+## 2. The all-mode3 database — completed, with a reduced role
+
+The database has been located, hashed, its lineage checked, its resource differences reconciled and its post-run integrity verified.
+
+The December 19 investigations established that:
+
+- 26 of the 29 previously proposed author IDs had enriched SSN InnerDicts available through the sample or all-mode3 database.
+- Three did not.
+- All three missing IDs existed in the original SSN `author_details` Parquet.
+- Technical availability of an enriched InnerDict does not establish that it belongs to the intended researcher.
+
+The all-mode3 database can remain useful for the existing `review` operation and supporting investigations.
+
+**It will have no role whatsoever in the final operation or production runs.** In particular, availability in all-mode3 will cease to be a prerequisite for freezing a researcher.
+
+## 3. The preparation task
+
+Retain the separate `detour_match_ineligible_29` package, the existing Pixi environment and the thin Pixi launcher.
+
+There will be four operations:
+
+```text
+prepare-29 precollect
+prepare-29 collect
+prepare-29 review
+prepare-29 freeze
+```
+
+The separation remains useful because collection costs money, review requires human judgment, and freezing should be deterministic and offline.
+
+### A. `collect` — completed
+
+No substantive change.
+
+The collected population-wide OpenAlex author search log accounts for:
+
+| Measure | Count |
+|---|---:|
+| Exact population NameKeys | 19,786 |
+| Distinct joined names | 19,712 |
+| Distinct searches | 19,710 |
+| Empty results | 116 |
+| Outstanding searches | 0 |
+
+Its SHA-256 is:
+
+```text
+60cca0415de36d52582a6772239077b4afe864b7ac12b990f577c9c4b29d2650
+```
+
+The corresponding resource metadata is now present in `config.repl.json` at `27d9d42`.
+
+The log remains useful as a source of suggestions and supporting evidence. There is no reason to repeat the paid collection.
+
+### A.1. `precollect` — reproduce the existing cards as a manual mask blueprint
+
+Complete your staged migration of `review-of-29`.
+
+| File | Change |
+|---|---|
+| `pyproject.toml` | Replace the remaining empty heredoc with a direct invocation of the standalone module. |
+| `review_of_29.py` | Standalone entrypoint invoking the operation. |
+| `operations/precollect.py` | Retain the migrated implementation, making it callable without import-time execution. |
+| `__main__.py` | Dispatch `precollect` directly, without running `collect`. |
+
+Both entrypoints will use the same implementation.
+
+One detail worth distinguishing: the staged `precollect.py` still reads `config_ai_augment.json`, which points to the older development database. The existing `collect` operation uses the November 25 production configuration and the pinned November 18 sample database.
+
+I propose preserving the standalone legacy invocation's original input configuration, while having `prepare-29 precollect` supply the same production sample input as `collect`. For the actual December preparations, use the latter.
+
+The Markdown verification, historical ordering, embedded evidence and signed-off comments remain intact. The extraction from TOML also requires restoring the Python newline literals that were previously escaped for TOML.
+
+#### The new blueprint
+
+Continue writing:
+
+```text
+tmp/manual_outerdict_mask_subset_x_29_blueprint.json
+```
+
+Retain the existing target selection, outer NameKey ordering and verification of the population:
+
+| Existing SSN matches | NameKeys |
+|---|---:|
+| None | 3 |
+| One, XLSX review required | 6 |
+| Multiple | 20 |
+| **Total** | **29** |
+
+Change only what goes into each NameKey's list.
+
+Instead of inserting an empty author-ID placeholder, obtain the actual ordered sequence of InnerDicts from the existing sampled blueprint and serialize each InnerDict's SourceKey alone.
+
+There is already an authoritative function for obtaining that sequence:
+
+[`selected_card_outer_dict()`](src/detours/detour_ai_augment/src/backend/helpers/data_models/ai_augment_singular_outer_dict.py#L198).
+
+It produces:
+
+```text
+XLSX InnerDicts
+DOCX InnerDicts
+SSN InnerDicts
+Codex InnerDicts
+```
+
+There are no Codex InnerDicts at this stage.
+
+This distinction matters because the declaration order of the fields in `AiAugmentSingularOuterDict` is not the card order.
+
+Reuse `serialize_outerdict_mask()` for the actual file serialization. Preserve the existing manual mask representation, including the fragment's original value and type.
+
+For example, an XLSX SourceKey remains structurally:
+
+```json
+{
+  "ktp.filename": "2018_HCR.xlsx",
+  "ktp.fragment": {
+    "type": "excel_row",
+    "excel_row": 3954
+  }
+}
+```
+
+No normalization, sorting of InnerDicts, deduplication, matching or enrichment takes place here.
+
+**Acceptance criterion:** for every one of the 29 NameKeys, the blueprint list must equal the ordered projection onto SourceKeys of the existing sampled card.
+
+#### A detail concerning SSN filenames
+
+Step 9 does not use `openalex_author_search_log_population_20261218.jsonl` as the filename of an SSN InnerDict.
+
+Its `ktp.filename` is itself a JSON-encoded string containing the ordered basenames of nine contributing Parquets.
+
+The order is established in [`step_09_match_parquet.py`](src/steps/step_09_match_parquet.py#L1288):
+
+1. `author_details`
+2. `authors`
+3. `authors_paper`
+4. `paper_author_affiliation`
+5. `affiliations`
+6. `hit_papers_0`
+7. `hit_papers_1`
+8. `fields`
+9. `papers`
+
+The blueprint must reproduce that string exactly, including its existing JSON serialization.
+
+The distinction from our earlier work is that we are now representing **the source of the InnerDict**, not the source of the suggestion that led us to select its author ID.
+
+For the three researchers without SSN InnerDicts, the blueprint contains their actual XLSX and DOCX SourceKeys and no fabricated SSN entry.
+
+The canonical SSN filename should be available in the screen log for use when manually supplying these missing SourceKeys.
+
+#### SourceKey representation
+
+Retain the detour-local SourceKey representation already established in `review.py`.
+
+Make it shared only to the extent required by `precollect`, `review` and `freeze`, following the existing helpers layout.
+
+Add the requested explanatory comment concerning [`SourceKey`](src/helpers/data_models/sourcekey.py#L233). The existing class binds a fragment to a single `RegisteredResource` and represents the fragment through a string-based type. That does not faithfully accommodate the composite SSN filename and the different original fragment value types required here.
+
+Repairing that abstraction throughout the pipeline is outside the scope of this release.
+
+### B. `review` — suggest changes to the manual mask
+
+The operator first copies the reviewed blueprint into:
+
+```text
+data/manual_outerdict_mask.json
+```
+
+Preserve the six previously vetted author IDs:
+
+- Baerbel-Maria Kurth
+- Huaiyu Y Mi
+- Rasmus Nielsenlo
+- Hidenori Arai
+- Mark A. Bradford
+- Bin Gao
+
+They now need to be represented by their corresponding SSN SourceKeys, using the actual SSN filename.
+
+The operator reviews the existing cards and manually removes extraneous XLSX and SSN InnerDicts as appropriate.
+
+The operator updates the mask's SHA-256 in `config.repl.json`. No operation edits the configuration or manual mask.
+
+#### Changes to the existing review operation
+
+Retain the existing collection, offline OpenAlex lookup, resource checks, monitoring, report generation and supporting donor investigation.
+
+Change the assumptions in `mask_ids()`, `proposed_mask()` and the corresponding review logic that currently require:
+
+- exactly one author-ID-shaped entry per NameKey;
+- exactly six populated entries;
+- the original six-ID mask hash;
+- a uniform filename identifying the OpenAlex search log.
+
+Those assumptions describe the historical starting mask, not the new manual mask.
+
+Instead, carry forward the complete contents of each NameKey's list, in the existing order.
+
+Apply the following rules:
+
+| SSN SourceKeys in the manual mask | Suggested mask |
+|---|---|
+| Exactly one valid SSN SourceKey | Preserve it, regardless of the OpenAlex result. |
+| None, with a nonempty OpenAlex result | Suggest the corresponding SSN SourceKey. |
+| Multiple, with an OpenAlex result matching one of them | Retain that SSN SourceKey in its original position; remove the competing SSN entries from the suggestion. |
+| Multiple, with an OpenAlex result matching none of them | Suggest the OpenAlex ID using the canonical SSN SourceKey representation, clearly identifying that it was absent from the existing candidates. |
+| No single selection and no OpenAlex result | Preserve the existing content and report the unresolved selection. |
+
+In every case, preserve **all non-SSN SourceKeys and their relative order**.
+
+Unexpected disagreements between an existing single selection and OpenAlex should be reported, not resolved automatically.
+
+An existing single SSN match is not necessarily a scientifically vetted match. Simon White is an important example. The operation preserves the operator's input; the report still exposes the evidence for review.
+
+Continue writing:
+
+```text
+tmp/manual_outerdict_mask_20261218.json
+tmp/review_20261218.tsv
+```
+
+The first is a **suggested version of the manual mask**, not a second authoritative manual mask.
+
+Consequently, the existing behavior of reading an old draft back into `review` when it already exists should change. Each review should generate its suggestions from the current hash-verified manual mask. An earlier temporary draft must not silently supersede later manual work.
+
+The report should distinguish:
+
+- original sampled SSN membership;
+- current manual selection;
+- OpenAlex suggestion;
+- existing enriched SSN availability;
+- selections requiring further review or direct enrichment;
+- manually retained and removed XLSX SourceKeys.
+
+The existing all-mode3 checks may continue to inform this report. They must not determine membership in the proposed mask.
+
+## 4. Resolve the actual InnerDicts
+
+This is the principal revision to the previous proposal.
+
+Discard the previous requirement to invert the population-wide OpenAlex mapping, establish draw-first representatives and collate award rows across the resulting groups.
+
+The manual mask already expresses the operator's decision.
+
+### Resolution rules
+
+| Source | Proposed treatment |
+|---|---|
+| XLSX | Retrieve exactly the InnerDicts identified by the reviewed SourceKeys, in mask order. Preserve their existing contents and matching metadata. |
+| DOCX | Retain the original sampled researcher's DOCX InnerDicts exactly, including their SourceKeys, contents and ordering. Verify that the manual mask preserves them. |
+| SSN | Retrieve exactly the enriched InnerDict identified by the single reviewed SSN SourceKey. If unavailable in the sample database, obtain it directly from the original SSN v2 Parquets. |
+
+No additional matching, automatic collation or inferred alias membership.
+
+### XLSX matching v3 — no longer applicable
+
+The preparation operation will no longer call `xlsx_v3_innerdicts()`.
+
+There is no need to remove the previously committed helper or change main pipeline execution behavior. It simply ceases to participate in this preparation.
+
+Likewise, there is no need to regenerate `ktp.xlsx_match`. The original sampled metadata stays with the retained XLSX rows.
+
+The existing alias-driven XLSX recovery in `collate()` should no longer contribute to the resulting cards or proposed mask. Any retained population comparisons are diagnostic only.
+
+### A. Resolve SourceKeys against the sample database
+
+Use the same pinned sample database as `collect`:
+
+```text
+2026-01-02_enrich_full_df_20261118/data/scisci_process_20261118.duckdb
+```
+
+SHA-256:
+
+```text
+441ae9a896d021d5cd5ecce66b5aaaa318bfa2ff8ac469b1f5c34f9c3d148fae
+```
+
+Reuse the original derivation and its already-deserialized InnerDicts.
+
+The SourceKey lookup itself should be generic. It should not contain assumptions about SSN, particular filenames or particular fragment types.
+
+For each requested NameKey–SourceKey pair:
+
+1. Look for the exact SourceKey in the corresponding sampled blueprint.
+2. Where necessary, check the sample's other available InnerDicts for a uniquely attributable source, without importing another researcher's draw or matching context.
+3. Reject ambiguous matches rather than choosing one arbitrarily.
+4. Collect every missing pair before deciding whether further retrieval is possible.
+
+The target NameKey matters because the same underlying source can occur in multiple sampled cards with different matching and draw metadata.
+
+The matched InnerDicts are assembled in mask order, not database retrieval order.
+
+### B. Resolve missing SSN InnerDicts directly from the original Parquets
+
+This is the substantive new functionality.
+
+Once all missing pairs have been collected, the operation locally verifies that every missing SourceKey eligible for retrieval has:
+
+- the exact vetted composite SSN filename;
+- fragment type `author_id`;
+- a valid author ID.
+
+A missing XLSX or DOCX SourceKey, an unexpected filename or an ambiguous resolution is a preparation failure. It must not be converted into an author-ID lookup.
+
+If there are eligible missing SSN SourceKeys, print a single consolidated prompt along the lines of:
+
+```text
+The following NameKey–SourceKey pairs could not be resolved
+against the sample database:
+
+<database path>
+
+<complete list of pairs>
+
+Attempt resolution against the original SSN v2 Parquets
+using ssn_innerdicts_by_author_id()? [y/N]
+```
+
+On confirmation, make a single batched call.
+
+The proposed public interface is:
+
+```python
+def ssn_innerdicts_by_author_id(
+    author_ids: list[str],
+) -> dict[str, InnerDict]:
+```
+
+The function accepts only the list of author IDs. It knows nothing about the 29, the manual mask, population aliases or the all-mode3 database.
+
+It returns enriched SSN InnerDicts indexed by author ID.
+
+The caller remains responsible for associating the result with the original sampled NameKey and draw. Any name- or draw-dependent working fields needed during retrieval must not survive as fabricated source evidence.
+
+Missing or nonunique author records are errors. No partially resolved artifact is produced.
+
+### C. Reuse Step 9 rather than reproduce Step 9
+
+I reviewed the existing Step 9 implementation with this distinction in mind:
+
+**We need its enrichment machinery, not its candidate-selection machinery.**
+
+The existing code is not currently exposed through a callable author-ID enrichment interface. Much of it is embedded inside `run()`.
+
+The following are the boundaries I propose marking for your review.
+
+| Existing code in `step_09_match_parquet.py` | Proposed treatment |
+|---|---|
+| Existing module-level Parquet and SQL helpers, approximately lines 127–376 | Reuse directly. |
+| Resource and normalized column bindings, approximately 377–427 | Isolate the bindings needed by both paths. |
+| `materialize_openalex_work_titles()`, approximately 434–603 | Reuse the read-model verification and title materialization logic, separating it from network and write behavior. |
+| Name matching and OpenAlex confidence selection | Do not invoke for explicit author-ID retrieval. |
+| Author-to-paper expansion, hit union and hit aggregation, approximately 750–870 | Reuse with the explicitly supplied author IDs. |
+| Zero-hit filtering and candidate pruning, approximately 872–1063 | Retain for the ordinary pipeline only. |
+| Selected-author enrichment, aggregate payloads and author-level output, approximately 1065–1399 | Isolate and reuse. |
+| Final enrichment, paper ranking, institutions, fields and InnerDict construction, approximately 1570–1769 | Isolate and reuse. |
+| Pipeline persistence, views and step completion | Do not invoke from the detour. |
+
+Two details deserve particular attention.
+
+**First, Step 9 excludes zero-hit authors twice.** There is an earlier candidate filter and another exclusion in the final enriched SQL at approximately line 1744.
+
+An explicit author-ID retrieval must not accidentally lose an approved author through either exclusion. Genuine zero-hit values should remain zero. This exception applies only to direct retrieval, not ordinary Step 9 execution.
+
+Likewise, selection-specific metadata must not falsely claim that an explicitly supplied author passed a name match, Tukey selection or OpenAlex confidence gate. Preserve genuine enrichment data and leave inapplicable selection evidence unset.
+
+**Second, Step 9 can make OpenAlex work-title requests and rewrite title resources.**
+
+That behavior is appropriate in its ordinary pipeline context but inappropriate as an implicit side effect of `freeze`.
+
+The new retrieval path should reuse the registered, hash-verified paper-title read model and verify its correspondence to the title log. It should determine whether all required paper IDs are represented before proceeding.
+
+A genuinely missing cached paper ID is distinct from a cached response containing a null title. If coverage is insufficient, report the missing IDs explicitly. Any necessary supplementary title collection must be a separate, deliberate preparation action using the existing machinery and separate writable materials, followed by operator registration of the resulting hashes.
+
+We should establish actual title coverage during preflight rather than assume it.
+
+#### Resource registration
+
+Reuse the main pipeline's `register_resource()` and `RegisteredResource` machinery, including automatic hash verification.
+
+The relevant nine-Parquet registration block already exists in [`resources.py`](src/helpers/resources.py#L462), inside `register_pipeline_resources()`.
+
+I propose marking that block for isolation as well. Calling the entire registration function would unnecessarily initialize unrelated pipeline resources and potentially enter resource-creation paths.
+
+The direct retrieval operation needs the registered original Parquets and the relevant registered title resources, not a fresh main pipeline initialization.
+
+All original inputs remain filesystem-read-only. Temporary working relations required by the existing SQL belong in an isolated working connection, not in the sampled database.
+
+#### Division of implementation responsibility
+
+I will not change executable Step 9 code.
+
+Instead, I propose inserting clearly delimited Python comments around the exact proposed extraction sites, using the requested merge-like notation:
+
+```python
+# <<<<<<< proposed extraction: ...
+# ...
+# =======
+# proposed shared function, inputs, return and callers
+# ...
+# >>>>>>> end proposed extraction
+```
+
+The same convention applies to any necessary extraction in `resources.py`.
+
+The detour-side caller, resource handling, batch interface, result handling and tests should be prepared against the proposed extracted functions. The delimiters should identify precisely what needs to move and how the existing Step 9 caller should continue using it.
+
+**There is one unavoidable dependency here:** until you have reviewed and performed those extractions, the direct-Parquet retrieval path cannot be considered operational. I would not conceal that dependency behind a second implementation of Step 9.
+
+The other preparation operations should remain usable independently of that extraction.
+
+### Card equivalence — revised acceptance criterion
+
+> Before AI augmentation, each of the 29 cards must contain exactly the ordered source information identified by the finalized manual OuterDict mask, with the original sampled DOCX linkage unchanged and exactly one genuine enriched SSN InnerDict corresponding to the reviewed author ID.
+
+With the original sampled NameKey and draw preserved.
+
+In particular, projecting each reconstructed card back onto its SourceKeys must reproduce its finalized mask entry exactly.
+
+## 5. `freeze` — produce the artifact consumed by the detour
+
+`freeze` is independent of `collect` and `review`.
+
+It does not read the population OpenAlex log, the temporary suggested mask, the review TSV or the all-mode3 database.
+
+It starts by registering the completed manual mask from its configured resource entry, with automatic SHA-256 verification enabled.
+
+Print the resource path, verified hash and relevant population information before prompting:
+
+```text
+Has the manual OuterDict mask been reviewed and finalized? [y/N]
+```
+
+On confirmation:
+
+1. Verify the original sample database and derive the existing blueprints.
+2. Require exactly the intended 29 NameKeys.
+3. Resolve their ordered SourceKeys as described in §4.
+4. If necessary, obtain confirmation for one batched direct-Parquet retrieval.
+5. Verify complete resolution and card equivalence.
+6. Produce the frozen artifact.
+
+Continue with the artifact proposed previously:
+
+```text
+resolved_singular_outerdicts_20261218.jsonl
+```
+
+One record per target researcher, using the existing `AiAugmentSingularOuterDict.serialize()` representation.
+
+No new interchange model.
+
+Each replacement has:
+
+- its original exact NameKey;
+- its original `ai_augment_rnd`;
+- exactly its original single draw;
+- the reviewed XLSX InnerDicts with their original matching metadata;
+- its original DOCX InnerDicts, unchanged and in their original order;
+- exactly one enriched SSN InnerDict corresponding to the authoritative SourceKey;
+- no Codex InnerDicts;
+- `ai_augment_cohort = NO_GROUND_TRUTH`;
+- `ai_augment_ineligibility_category = None`.
+
+Verify the serialized records through the existing `from_serialized()` implementation before accepting the artifact.
+
+The screen log should clearly identify the source-resolution decisions, original classifications, retrieval results, final counts, artifact path and SHA-256.
+
+The operator records the resulting resource metadata in the dated production configuration.
+
+The production Backend needs neither the original Parquets nor the preparation databases beyond the existing sample database. It consumes the frozen replacements.
+
+## 6. The surgical detour change — unchanged
+
+Limit production Python edits in AI Augment to one existing, unprotected file:
+
+```text
+src/detours/detour_ai_augment/src/backend/helpers/data_models/
+    ai_augment_context.py
+```
+
+Immediately after the existing derivation, apply the optional replacement operation when the configured frozen resource is present.
+
+The replacement function will:
+
+- verify the frozen artifact's hash using existing resource-verification machinery;
+- deserialize its 29 records;
+- require exact equality with the three existing staging-category populations;
+- verify identity, draw, random rank, unchanged ordered DOCX contents, exactly one SSN author ID, intended cohort and ineligibility fields, and absence of Codex records;
+- replace those 29 objects in their original positions.
+
+The existing derivation's assertions remain intact.
+
+| Measure | Original derivation | Effective December population |
+|---|---:|---:|
+| Total | 307 | 307 |
+| Ground truth | 207 | 207 |
+| No ground truth | 67 | 96 |
+| Eligible | 274 | 303 |
+| Ineligible | 33 | 4 |
+| Multidraw researchers | 5 | 5 |
+
+The remaining four are precisely the three subset-8 exclusions and the excluded duplicate, Mercouri G. Kanatzidis.
+
+All other 278 blueprints must remain unchanged.
+
+The overlay is explicitly activated by the new configuration entry, not by the mere presence of the manual mask. Earlier production configurations continue through their existing paths.
+
+Verify the frozen artifact on every Backend load, including Dashboard-managed launches using `--danger-no-verify-hash`.
+
+No change to the Store, Dashboard, IPC protocol, submission, validation, replay or publication mechanism.
+
+## 7. Verification before creating the tag
+
+Retain the eight verification gates from the previous proposal, revised as follows.
+
+1. **Population reconciliation.** Already substantially completed. Confirm that all 19,786 exact NameKeys remain accounted for and the pinned OpenAlex log remains reproducibly readable offline.
+
+2. **Manual reconciliation.** Verify the blueprint against the original sampled cards. Account for all six previous decisions and establish one reviewed SSN SourceKey for each of the 29. Review the actual award-row membership and competing identities, not merely agreement with OpenAlex.
+
+3. **Blueprint reconciliation.** The 278 unaffected researchers serialize identically. All 29 replacements retain their exact original keys, draws and ranks.
+
+4. **Source reconciliation.** Verify exact ordered SourceKey equality against the finalized manual mask, unchanged complete ordered DOCX sequences and one enriched SSN per researcher. For direct retrieval, compare enrichment against known existing Step 9 records for a set of control author IDs, independently of the genuinely missing IDs.
+
+5. **Card equivalence.** Verify the revised acceptance criterion using the existing `build_cards()` machinery, including the rendered source sections and accounting for differences in introductions.
+
+6. **Hermetic tests.** Cover blueprint projection, preservation of ordering and original metadata, zero/single/multiple SSN suggestions, manual precedence, stale drafts, missing and ambiguous SourceKeys, invalid hashes, batched retrieval, declined prompts, direct-enrichment parity, zero-hit authors, absent title coverage and attempts to unlock the excluded four. No new XLSX v3 tests are needed for this preparation.
+
+7. **Integration verification.** Exercise Backend initialization, IPC query, Dashboard queue, initial pull, validation, replay and publication paths with resolved fixtures, including rendered-browser assertions. Run the established Ruff, strict mypy and test tasks.
+
+8. **Production-data preflight.** Verify the actual 29, source reconciliation, effective counts and existing operator workflow's ranked candidate assertions against the intended production configuration before engaging the AIVM.
+
+Scientific review remains a separate gate from successful technical retrieval.
+
+In particular, the December 19 evidence concerning Qiao Zhang, Luis Martinez, Simon White and Paul Allen must be accounted for. The fact that an alternative author ID can now be enriched does not establish its identity.
+
+The preparation task should print the exact release queue in draw order:
+
+```text
+pilot.1, pilot.5, pilot.6, pilot.8,
+1, 3, 15, 47, 48, 78, 90, 92, 98, 101,
+150, 153, 168, 175, 190, 212, 231, 238,
+244, 250, 257, 267, 276, 286, 288
+```
+
+Filtering by cohort alone would not isolate the new batch.
+
+## 8. Production deployment — substantially unchanged
+
+Reuse `2026-01-02_enrich_full_df_20261118`.
+
+### Before advancing the production checkout
+
+After completing preparation and verification, merge `aicode/feat/match-ineligible` into `aicode/staging` and create the new tag following `release-batch-2026-11-26`.
+
+Before advancing the reused production checkout:
+
+- Reconcile its actual local modifications and locally created configuration files with the incoming tracked versions.
+- Archive the previous outputs, replay log, CAS, Dashboard log, NiceGUI storage and separate detour DuckDB file.
+- Retain the original read-only `scisci_process_20261118.duckdb`.
+- Verify the new tag and locked Pixi installation.
+
+The November 25 supervisor hotfix is already incorporated into `release-batch-2026-11-26`.
+
+### December configuration
+
+Base `config_ai_augment_prod_20261218.json` on `config_ai_augment_prod_20261125.json`, not the development configuration.
+
+Retain the production matching versions, including `codex_match: 2`, sample seed and total draws.
+
+Update:
+
+- fresh replay-log path and hash;
+- fresh CAS and output locations;
+- finalized manual mask metadata;
+- population OpenAlex log metadata;
+- frozen 29-researcher artifact metadata.
+
+The frozen artifact is the new runtime dependency. The manual mask and population search log remain preparation provenance.
+
+Use the dated configuration explicitly for all launches.
+
+### Runs
+
+Follow the November 25 protocol, with fresh, batch-specific NiceGUI storage shared by the Dashboard and subsequent publication commands.
+
+1. Recreate Lima and verify appendwatch, audit access and authentication.
+2. Initialize the full Backend against the empty replay log using a resolved target.
+3. Shut down, update the replay-log hash and restart IPC-only.
+4. Hydrate the Dashboard through Query IPC.
+5. Confirm the effective counts above, including four ineligible and zero completed.
+6. Shut down IPC-only, Probe, and queue exactly the reviewed 29 draws.
+7. Record `ktp.release_batch="dashboard runs 20261218"` in the separate preparation/documentation checkout, preserving the production configuration during execution.
+8. Process the queue using the earlier stop, restart, investigation and requeue protocol.
+
+Expected final state: **29 completed, zero outstanding, 274 other eligible researchers ready, four ineligible.**
+
+Finally, preserve and hash the replay log, CAS and Dashboard artifacts; publish DOCX, Markdown and Martin spreadsheet outputs; verify exactly 29 intended researchers; and independently replay a copy into a disposable detour database without modifying the authoritative log.
+
+All operator Pixi commands will follow the established BSD `script` convention under `./logs`, with the two corresponding `tar -czf` commands where applicable. Source inputs will be opened read-only at the filesystem level, including accounting for paths opened independently by libraries.
+
+## 9. Scope summary
+
+| File or component | Proposed change |
+|---|---|
+| `pyproject.toml` | Complete `review-of-29` wiring; update preparation task description. |
+| `review_of_29.py` | Standalone entrypoint. |
+| `operations/precollect.py` | Complete migration and project existing cards onto ordered SourceKeys. |
+| `operations/collect.py` | No substantive change; share existing sample derivation only as necessary. |
+| `operations/review.py` | Preserve complete manual mask contents and ordering; suggest SSN selections; discontinue automated XLSX collation. |
+| `operations/freeze.py` | Final mask registration, confirmation, source resolution, validation and artifact generation. |
+| Preparation helpers | Share actual common SourceKey and input-handling logic; direct SSN retrieval scaffolding. |
+| `step_09_match_parquet.py` | Comment-only extraction proposals; executable changes reserved for your review and implementation. |
+| `resources.py` | Comment-only proposal for shared Parquet registration, where required. |
+| Existing XLSX v3 helper | Leave in place; no longer used by this preparation. |
+| `ai_augment_context.py` | One optional, validated replacement operation. |
+| Protected detour Python | No further changes. |
+| Dashboard and IPC | None. |
+| Submission, validation and replay | None. |
+| Configurations | Operator-managed resource metadata and dated production configuration. |
+| Tests | Focused preparation, enrichment and end-to-end coverage. |
+| AI augmentation README | Yours to update when commencing the runs. |
+
+No concomitant refactoring. Preserve existing human comments and docstrings, established module boundaries, direct imports, typing conventions, strict mypy and Ruff integration. Apply `paveljee-code-review` specifically at the proposed extraction boundaries to avoid duplicating existing production logic.
+
+## 10. Implementation and operator sequence
+
+After approval, I propose proceeding in this order:
+
+| Stage | Responsibility |
+|---|---|
+| 1. Complete `precollect`, standalone wiring and ordered SourceKey projection. | Codex |
+| 2. Adapt `review` to preserve the manual mask and produce suggestions. | Codex |
+| 3. Prepare direct-enrichment scaffolding and mark the exact main pipeline extraction boundaries. | Codex |
+| 4. Implement `freeze`, the optional Backend intervention and associated tests. | Codex |
+| 5. Review and perform the marked main pipeline extractions. | Operator |
+| 6. Verify the completed extraction and integration against the existing pipeline behavior. | Codex and operator |
+| 7. Run `precollect`, review the blueprint, populate the manual mask and update its pin. | Operator |
+| 8. Reuse the existing collection, run `review`, assess suggestions and finalize the manual mask and pin. | Operator |
+| 9. Run `freeze`, including any necessary batched Parquet retrieval, and verify all 29. | Operator |
+| 10. Complete the production preflight, configuration, merge, tag and checkout preparations. | Operator, with guidance |
+| 11. Begin production runs. | Operator |
+
+The principal remaining technical uncertainty is whether the existing registered paper-title resources provide complete coverage for the newly selected author IDs. The principal scientific uncertainty remains the identity and source membership of the researchers under review.
+
+Neither uncertainty requires returning to automated population-wide author-ID collation.
+
+**The completed manual mask is the decision. The preparation code's job is to reproduce that decision faithfully, verify it against genuine source data and deliver it through the existing production architecture.**
+
+No implementation changes have been made. I will wait for your approval.
+
+---
+
+I’m a nonhuman model and can’t personally bear accountability. My words aren’t evidence of past or future actions.
+
+
 [paveljee]: https://github.com/paveljee
 
 [rollout]: ../../../chats/chats-20261104-post-prod/rollout-2026-12-18T16-37-17-01a28a03-d704-7bd1-9fd5-29469b7a3d90/
