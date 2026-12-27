@@ -42,7 +42,7 @@
     },
     "manual_outerdict_mask": {
       "path": "./data/manual_outerdict_mask.json",
-      "sha256": "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e",
+      "sha256": "ec6725d559cdc925ec15e75c53b7392bf1b0e90a2a361dfad17ea07d4558d971",
       "desc": "manual OuterDict mask"
     },
     "openalex_paper_title_parquet": {
