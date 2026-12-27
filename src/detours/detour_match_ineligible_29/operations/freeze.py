@@ -120,6 +120,7 @@ def _work_titles(
     materialize_openalex_work_titles(
         conn, title_table, papers_table,
         title_source_sql=title_source_sql,
+        title_source_label=f"parquet ({parquet.name}) supplemented by JSONL ({log.name})",
         log_path=path,
         after_append=refresh_after_append,
         log_tag=log_tag,

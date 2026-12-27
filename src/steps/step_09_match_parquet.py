@@ -385,6 +385,7 @@ def materialize_openalex_work_titles(
     papers_table: str,
     *,
     title_source_sql: str,
+    title_source_label: str,
     log_path: Path,
     after_append: Callable[[], None],
     log_tag: Callable[[str, str], None],
@@ -411,7 +412,7 @@ def materialize_openalex_work_titles(
         f"""
         SELECT n.paperid
         FROM {needed_table} n
-        LEFT JOIN read_parquet({title_parquet_sql}) t
+        LEFT JOIN {title_source_sql} t
             ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
         WHERE t."{SSNP_PAPERID_COL}" IS NULL
         ORDER BY n.paperid
@@ -447,7 +448,7 @@ def materialize_openalex_work_titles(
 
                 result = fetch_openalex_work_titles_batch(
                     paperids=batch,
-                    log_path=openalex_paper_title_log_path,
+                    log_path=log_path,
                 )
                 appended_log_record_count += 1
                 status_key = (
@@ -490,7 +491,7 @@ def materialize_openalex_work_titles(
             n.paperid AS paperid,
             t."{OPENALEX_TITLE_COL}" AS title
         FROM {needed_table} n
-        LEFT JOIN read_parquet({title_parquet_sql}) t
+        LEFT JOIN {title_source_sql} t
             ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
         """
     )
@@ -506,7 +507,7 @@ def materialize_openalex_work_titles(
     titled_count = int(title_counts[1]) if title_counts else 0
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "OpenAlex work-title table materialized from parquet: "
+        f"OpenAlex work-title table materialized from {title_source_label}: "
         f"{row_count:,} rows, {titled_count:,} with titles, "
         f"{row_count - titled_count:,} missing/null titles.",
     )
@@ -1475,6 +1476,7 @@ def run(context: PipelineContext) -> StepResult:
         materialize_openalex_work_titles(
             conn, title_table, papers_table,
             title_source_sql=f"read_parquet({title_parquet_sql})",
+            title_source_label="parquet",
             log_path=openalex_paper_title_log_path,
             after_append=rebuild_read_model,
             log_tag=log_tag,

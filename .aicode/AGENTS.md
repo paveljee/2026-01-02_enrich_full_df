@@ -58,6 +58,9 @@ a substitute for current user instructions.
   Treat the index as their reviewed snapshot and the unstaged diff as the
   incremental review. Recheck HEAD, index and worktree before edits or
   handoffs. A disappearing diff can mean a commit, not a rollback.
+  Record the exact Git blob IDs of the tested code in the verification log.
+  Compare them with the worktree, index and HEAD at handoff. If the code
+  changed, rerun affected checks; report results only for the version tested.
   Distinguish this workspace from the operator's separate Mac development
   and production checkouts. Specify the snapshot and required files for
   operator commands; never assume copying, committing or syncing occurred.
