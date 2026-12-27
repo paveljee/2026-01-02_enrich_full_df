@@ -53,6 +53,7 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_
     AiAugmentDetourConfig,
 )
 from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_detour_db import (  # noqa: E501
+    READ_ONLY_PERMISSIONS,
     AiAugmentDetourDB,
 )
 from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_registered_resource import (  # noqa: E501
@@ -6471,12 +6472,15 @@ def test_required_config_and_source_database_are_read_only(
         ]).ipc_only
         is True
     )
+    source = tmp_path / backend_test_paths.source_database.name
+    source_population(source, tmp_path / "release-map.csv")
+    source.chmod(READ_ONLY_PERMISSIONS)
     replay_log = tmp_path / "configured-replay.jsonl"
     replay_log.write_text("", encoding=TEXT_ENCODING)
     config_data = json.loads(
         backend_test_paths.ai_augment_config.read_text(encoding=TEXT_ENCODING)
     )
-    config_data["db_file"] = str(backend_test_paths.source_database)
+    config_data["db_file"] = str(source)
     config_data["files_config"][REPLAY_LOG_KEY] = {
         RESOURCE_PATH_KEY: str(replay_log),
         RESOURCE_SHA256_KEY: hashlib.sha256(b"").hexdigest(),
@@ -6491,11 +6495,11 @@ def test_required_config_and_source_database_are_read_only(
     assert not hasattr(configured, "backend_store")
     assert AiAugmentDetourDB.from_pipeline_db(
         configured.db_file, duckdb_extensions=configured.duckdb_extensions,
-    ).path == backend_test_paths.source_database.with_name(
+    ).path == source.with_name(
         "scisci_process__detour_ai-augment.duckdb"
     )
 
-    before = file_signature(backend_test_paths.source_database)
+    before = file_signature(source)
     connection = duckdb.connect(str(configured.db_file), read_only=True)
     try:
         with pytest.raises(duckdb.Error):
@@ -6507,7 +6511,7 @@ def test_required_config_and_source_database_are_read_only(
         ai_augment_singular_outerdict_blueprints=(),
     )
     assert runtime.ai_augment_singular_outerdict_blueprints == ()
-    assert file_signature(backend_test_paths.source_database) == before
+    assert file_signature(source) == before
 
 
 def backend_startup_config_for_test(
