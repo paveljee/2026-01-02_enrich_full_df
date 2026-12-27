@@ -379,6 +379,139 @@ def _scalar_int(conn: duckdb.DuckDBPyConnection, sql: str) -> int:
     return int(row[0])
 
 
+def materialize_openalex_work_titles(
+    conn: duckdb.DuckDBPyConnection,
+    title_table: str,
+    papers_table: str,
+    *,
+    title_source_sql: str,
+    log_path: Path,
+    after_append: Callable[[], None],
+    log_tag: Callable[[str, str], None],
+) -> None:
+    needed_table = "openalex_work_title_needed_paperids"
+    author_id_col = SSNAD_AUTHORID_COL
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE {needed_table} AS
+        {_openalex_work_title_needed_paperids_sql(
+            author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
+            all_hits_table=PARQUET_ALL_HITS_TABLE,
+            selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
+            papers_table=papers_table,
+            author_id_col=author_id_col,
+            paperid_col=SSNP_PAPERID_COL,
+            date_col=SSNP_DATE_COL,
+            top_k_works=TOP_K_WORKS,
+        )}
+        """
+    )
+    needed_count = _scalar_int(conn, f"SELECT COUNT(*) FROM {needed_table}")
+    missing_rows = conn.execute(
+        f"""
+        SELECT n.paperid
+        FROM {needed_table} n
+        LEFT JOIN read_parquet({title_parquet_sql}) t
+            ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
+        WHERE t."{SSNP_PAPERID_COL}" IS NULL
+        ORDER BY n.paperid
+        """
+    ).fetchall()
+    missing_paperids = [str(row[0]) for row in missing_rows]
+    present_paperid_count = needed_count - len(missing_paperids)
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "OpenAlex work-title query side coverage: "
+        f"needed paper IDs={needed_count:,}, "
+        f"present in read model={present_paperid_count:,}, "
+        f"missing from read model={len(missing_paperids):,}.",
+    )
+    appended_log_record_count = 0
+    fetched_titled_count = 0
+    response_status_counts: dict[str, int] = {}
+    if missing_paperids:
+        total_batches = sum(1 for _ in chunk_openalex_work_title_paperids(missing_paperids))
+        try:
+            for batch_index, batch in enumerate(
+                chunk_openalex_work_title_paperids(missing_paperids),
+                start=1,
+            ):
+                log_tag(
+                    STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+                    "OpenAlex work-title request starting: "
+                    f"batch={batch_index:,}/{total_batches:,}, "
+                    f"paper IDs in request={len(batch):,}, "
+                    f"first paperid={batch[0] if batch else '<none>'}, "
+                    f"last paperid={batch[-1] if batch else '<none>'}.",
+                )
+
+                result = fetch_openalex_work_titles_batch(
+                    paperids=batch,
+                    log_path=openalex_paper_title_log_path,
+                )
+                appended_log_record_count += 1
+                status_key = (
+                    str(result.response_code) if result.response_code is not None else "null"
+                )
+                response_status_counts[status_key] = (
+                    response_status_counts.get(status_key, 0) + 1
+                )
+                fetched_titled_count += sum(
+                    1 for title in result.titles_by_paperid.values() if title is not None
+                )
+            status_summary = ", ".join(
+                f"{status}={count:,}"
+                for status, count in sorted(response_status_counts.items())
+            )
+            log_tag(
+                STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+                "OpenAlex work-title command side: "
+                f"fetched de novo={len(missing_paperids):,} paper IDs, "
+                f"JSONL batch records appended={appended_log_record_count:,}, "
+                f"batch HTTP statuses={status_summary or 'none'}, "
+                f"new titles returned={fetched_titled_count:,}, "
+                "missing/null titles returned="
+                f"{len(missing_paperids) - fetched_titled_count:,}.",
+            )
+        finally:
+            if appended_log_record_count:
+                after_append()
+    else:
+        log_tag(
+            STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+            "OpenAlex work-title command side: "
+            "fetched de novo=0 paper IDs, JSONL batch records appended=0.",
+        )
+
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {title_table} AS
+        SELECT
+            n.paperid AS paperid,
+            t."{OPENALEX_TITLE_COL}" AS title
+        FROM {needed_table} n
+        LEFT JOIN read_parquet({title_parquet_sql}) t
+            ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
+        """
+    )
+    title_counts = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS row_count,
+            COUNT(*) FILTER (WHERE title IS NOT NULL) AS titled_count
+        FROM {title_table}
+        """
+    ).fetchone()
+    row_count = int(title_counts[0]) if title_counts else 0
+    titled_count = int(title_counts[1]) if title_counts else 0
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "OpenAlex work-title table materialized from parquet: "
+        f"{row_count:,} rows, {titled_count:,} with titles, "
+        f"{row_count - titled_count:,} missing/null titles.",
+    )
+
+
 def materialize_selected_ssn(
     conn: duckdb.DuckDBPyConnection,
     config: PipelineConfig,
@@ -653,9 +786,15 @@ def materialize_selected_ssn(
     papers_filename = parquet_filename(papers_path)
     paper_author_affiliation_filename = parquet_filename(paper_author_affiliation_path)
     affiliations_filename = parquet_filename(affiliations_path)
+    ssn_match_select = ",\n            ".join(
+        f'NULL::VARCHAR AS "{column}"' if direct_ids else f'm."{column}" AS "{column}"'
+        for column in (KTP_FIRST_NAME_COL, KTP_LAST_NAME_COL, KTP_SSNAD_MATCH_COL)
+    )
     ssn_hit_metadata_select = ssn_hit_metadata_select_sql(
         hit_rule_version=ssn_hit_rule_version,
         table_alias="m",
+        direct_ids=direct_ids,
+        author_details_alias="a",
     )
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT, "Create author-level output table")
@@ -720,9 +859,7 @@ def materialize_selected_ssn(
             a."{author_id_col}" AS "{KTP_FRAGMENT_COL}",
             'author_id' AS "{KTP_FRAGMENT_TYPE_COL}",
             sd."{DRAW_LABEL}" AS "{DRAW_LABEL}",
-            m."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
-            m."{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}",
-            m."{KTP_SSNAD_MATCH_COL}" AS "{KTP_SSNAD_MATCH_COL}"{ssn_hit_metadata_select},
+            {ssn_match_select}{ssn_hit_metadata_select},
             '{authors_paper_filename}' AS "{KTP_SSNAP_FILENAME_COL}",
             '{hit_papers0_filename}' AS "{KTP_SSNHPL0_FILENAME_COL}",
             '{hit_papers1_filename}' AS "{KTP_SSNHPL1_FILENAME_COL}",
@@ -1282,11 +1419,10 @@ def run(context: PipelineContext) -> StepResult:
 
     resources = context.resources
 
-    def materialize_openalex_work_titles(
+    def materialize_titles(
         title_table: str,
         papers_table: str,
     ) -> None:
-        needed_table = "openalex_work_title_needed_paperids"
         title_parquet_sql = duckdb_string_literal(str(openalex_paper_title_parquet_path))
         parquet_metadata_log_hash = openalex_paper_title_read_model_log_sha256(
             conn,
@@ -1310,146 +1446,38 @@ def run(context: PipelineContext) -> StepResult:
                 "OpenAlex paper-title parquet read model is out of sync with the "
                 "registered JSONL command log. Re-run resource registration."
             )
-        conn.execute(
-            f"""
-            CREATE OR REPLACE TEMP TABLE {needed_table} AS
-            {_openalex_work_title_needed_paperids_sql(
-                author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
-                all_hits_table=PARQUET_ALL_HITS_TABLE,
-                selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
-                papers_table=papers_table,
-                author_id_col=author_id_col,
-                paperid_col=SSNP_PAPERID_COL,
-                date_col=SSNP_DATE_COL,
-                top_k_works=TOP_K_WORKS,
-            )}
-            """
-        )
-        needed_count = _scalar_int(conn, f"SELECT COUNT(*) FROM {needed_table}")
-        missing_rows = conn.execute(
-            f"""
-            SELECT n.paperid
-            FROM {needed_table} n
-            LEFT JOIN read_parquet({title_parquet_sql}) t
-              ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
-            WHERE t."{SSNP_PAPERID_COL}" IS NULL
-            ORDER BY n.paperid
-            """
-        ).fetchall()
-        missing_paperids = [str(row[0]) for row in missing_rows]
-        present_paperid_count = needed_count - len(missing_paperids)
-        log_tag(
-            STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-            "OpenAlex work-title query side coverage: "
-            f"needed paper IDs={needed_count:,}, "
-            f"present in read model={present_paperid_count:,}, "
-            f"missing from read model={len(missing_paperids):,}.",
-        )
-        appended_log_record_count = 0
-        fetched_titled_count = 0
-        response_status_counts: dict[str, int] = {}
-        if missing_paperids:
-            total_batches = sum(1 for _ in chunk_openalex_work_title_paperids(missing_paperids))
-            try:
-                for batch_index, batch in enumerate(
-                    chunk_openalex_work_title_paperids(missing_paperids),
-                    start=1,
-                ):
-                    log_tag(
-                        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-                        "OpenAlex work-title request starting: "
-                        f"batch={batch_index:,}/{total_batches:,}, "
-                        f"paper IDs in request={len(batch):,}, "
-                        f"first paperid={batch[0] if batch else '<none>'}, "
-                        f"last paperid={batch[-1] if batch else '<none>'}.",
-                    )
 
-                    result = fetch_openalex_work_titles_batch(
-                        paperids=batch,
-                        log_path=openalex_paper_title_log_path,
-                    )
-                    appended_log_record_count += 1
-                    status_key = (
-                        str(result.response_code) if result.response_code is not None else "null"
-                    )
-                    response_status_counts[status_key] = (
-                        response_status_counts.get(status_key, 0) + 1
-                    )
-                    fetched_titled_count += sum(
-                        1 for title in result.titles_by_paperid.values() if title is not None
-                    )
-                status_summary = ", ".join(
-                    f"{status}={count:,}"
-                    for status, count in sorted(response_status_counts.items())
-                )
-                log_tag(
-                    STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-                    "OpenAlex work-title command side: "
-                    f"fetched de novo={len(missing_paperids):,} paper IDs, "
-                    f"JSONL batch records appended={appended_log_record_count:,}, "
-                    f"batch HTTP statuses={status_summary or 'none'}, "
-                    f"new titles returned={fetched_titled_count:,}, "
-                    "missing/null titles returned="
-                    f"{len(missing_paperids) - fetched_titled_count:,}.",
-                )
-            finally:
-                if appended_log_record_count:
-                    new_log_resource = deepcopy(resources.openalex_paper_title_log_resource)
-                    updated_log_hash = write_openalex_paper_title_read_model(
-                        conn,
-                        openalex_paper_title_log_resource=new_log_resource,
-                        output_path=openalex_paper_title_parquet_path,
-                    )
-                    updated_parquet_hash = file_sha256(openalex_paper_title_parquet_path)
-                    parquet_metadata_log_hash = openalex_paper_title_read_model_log_sha256(
-                        conn,
-                        openalex_paper_title_parquet_path,
-                    )
-                    log_tag(
-                        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-                        "OpenAlex work-title query side rebuilt after command append: "
-                        f"parquet={openalex_paper_title_parquet_path}; "
-                        f"sha256 in parquet footer={parquet_metadata_log_hash or '<missing>'}; "
-                        f"current title-log hash (calculated from JSONL) "
-                        f"sha256={updated_log_hash}; "
-                        "hash match="
-                        f"{'yes' if parquet_metadata_log_hash == updated_log_hash else 'no'}. "
-                        "The parquet's own hash (calculated after rebuild) "
-                        f"sha256={updated_parquet_hash}.",
-                    )
-        else:
+        def rebuild_read_model() -> None:
+            new_log_resource = deepcopy(resources.openalex_paper_title_log_resource)
+            updated_log_hash = write_openalex_paper_title_read_model(
+                conn,
+                openalex_paper_title_log_resource=new_log_resource,
+                output_path=openalex_paper_title_parquet_path,
+            )
+            updated_parquet_hash = file_sha256(openalex_paper_title_parquet_path)
+            parquet_metadata_log_hash = openalex_paper_title_read_model_log_sha256(
+                conn,
+                openalex_paper_title_parquet_path,
+            )
             log_tag(
                 STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-                "OpenAlex work-title command side: "
-                "fetched de novo=0 paper IDs, JSONL batch records appended=0.",
+                "OpenAlex work-title query side rebuilt after command append: "
+                f"parquet={openalex_paper_title_parquet_path}; "
+                f"sha256 in parquet footer={parquet_metadata_log_hash or '<missing>'}; "
+                f"current title-log hash (calculated from JSONL) "
+                f"sha256={updated_log_hash}; "
+                "hash match="
+                f"{'yes' if parquet_metadata_log_hash == updated_log_hash else 'no'}. "
+                "The parquet's own hash (calculated after rebuild) "
+                f"sha256={updated_parquet_hash}.",
             )
 
-        conn.execute(
-            f"""
-            CREATE OR REPLACE TABLE {title_table} AS
-            SELECT
-                n.paperid AS paperid,
-                t."{OPENALEX_TITLE_COL}" AS title
-            FROM {needed_table} n
-            LEFT JOIN read_parquet({title_parquet_sql}) t
-              ON CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR) = n.paperid
-            """
-        )
-        title_counts = conn.execute(
-            f"""
-            SELECT
-                COUNT(*) AS row_count,
-                COUNT(*) FILTER (WHERE title IS NOT NULL) AS titled_count
-            FROM {title_table}
-            """
-        ).fetchone()
-        row_count = int(title_counts[0]) if title_counts else 0
-        titled_count = int(title_counts[1]) if title_counts else 0
-        log_tag(
-            STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-            "OpenAlex work-title table materialized from parquet: "
-            f"{row_count:,} rows, {titled_count:,} with titles, "
-            f"{row_count - titled_count:,} missing/null titles.",
+        materialize_openalex_work_titles(
+            conn, title_table, papers_table,
+            title_source_sql=f"read_parquet({title_parquet_sql})",
+            log_path=openalex_paper_title_log_path,
+            after_append=rebuild_read_model,
+            log_tag=log_tag,
         )
 
     def apply_openalex_confidence_gate() -> None:
@@ -1827,7 +1855,7 @@ def run(context: PipelineContext) -> StepResult:
         )
 
     parquet_innerdict_keys, parquet_innerdict_records = materialize_selected_ssn(
-        conn, context.config, log, log_tag, materialize_openalex_work_titles,
+        conn, context.config, log, log_tag, materialize_titles,
     )
     parquet_innerdict_rows = parquet_innerdict_records
 

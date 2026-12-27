@@ -31,6 +31,26 @@ from .vars import (
     SSNAD_RAW_AUTHORID_COL,
     SSNAD_RAW_CITED_BY_COUNT_COL,
     SSNAD_RAW_WORKS_COUNT_COL,
+    SSNAD_WORKS_COUNT_COL,
+)
+
+_OPENALEX_CHECK_COLUMNS = (
+    (KTP_OPENALEX_TOP_AUTHOR_ID_COL, "VARCHAR"),
+    (KTP_OPENALEX_MATCH_COL, "BOOLEAN"),
+    (KTP_OPENALEX_REUSED_COL, "BOOLEAN"),
+    (KTP_OPENALEX_RESPONSE_CODE_COL, "INTEGER"),
+    (KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL, "BIGINT"),
+)
+
+_SSN_HIT_V2_METADATA_COLUMNS = (
+    (KTP_SSN_HIT_RULE_KEY, "VARCHAR"),
+    (KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL, "BOOLEAN"),
+    (KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL, "BOOLEAN"),
+    (KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL, "BOOLEAN"),
+    (KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL, "BOOLEAN"),
+    (KTP_SSN_HIT_WORKS_COUNT_RAW_COL, "BIGINT"),
+    (KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL, "BOOLEAN"),
+    *_OPENALEX_CHECK_COLUMNS,
 )
 
 _SSN_HIT_V2_INTERNAL_COLUMNS: tuple[str, ...] = (
@@ -139,37 +159,28 @@ def ssn_hit_selected_author_ids_view_sql(*, author_id_col: str) -> str:
     """
 
 
-def ssn_hit_metadata_select_sql(*, hit_rule_version: int, table_alias: str = "m") -> str:
+def ssn_hit_metadata_select_sql(
+    *,
+    hit_rule_version: int,
+    table_alias: str = "m",
+    direct_ids: bool = False,
+    author_details_alias: str = "a",
+) -> str:
     if hit_rule_version == 1:
         return ""
     if hit_rule_version != 2:
         raise ValueError(f"Unsupported SSN hit rule version: {hit_rule_version}")
 
-    return f""",
-            {_qualified_col(table_alias, KTP_SSN_HIT_RULE_KEY)} AS "{KTP_SSN_HIT_RULE_KEY}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL)}
-                AS "{KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL)}
-                AS "{KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL)}
-                AS "{KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL)}
-                AS "{KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_WORKS_COUNT_RAW_COL)}
-                AS "{KTP_SSN_HIT_WORKS_COUNT_RAW_COL}",
-            {_qualified_col(table_alias, KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL)}
-                AS "{KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL}",
-            {_qualified_col(table_alias, KTP_OPENALEX_TOP_AUTHOR_ID_COL)}
-                AS "{KTP_OPENALEX_TOP_AUTHOR_ID_COL}",
-            {_qualified_col(table_alias, KTP_OPENALEX_MATCH_COL)}
-                AS "{KTP_OPENALEX_MATCH_COL}",
-            {_qualified_col(table_alias, KTP_OPENALEX_REUSED_COL)}
-                AS "{KTP_OPENALEX_REUSED_COL}",
-            {_qualified_col(table_alias, KTP_OPENALEX_RESPONSE_CODE_COL)}
-                AS "{KTP_OPENALEX_RESPONSE_CODE_COL}",
-            {_qualified_col(table_alias, KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL)}
-                AS "{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}"
-        """
+    columns = []
+    for column, sql_type in _SSN_HIT_V2_METADATA_COLUMNS:
+        if not direct_ids:
+            expression = _qualified_col(table_alias, column)
+        elif column == KTP_SSN_HIT_WORKS_COUNT_RAW_COL:
+            expression = _qualified_col(author_details_alias, SSNAD_WORKS_COUNT_COL)
+        else:
+            expression = f"NULL::{sql_type}"
+        columns.append(f',\n            {expression} AS "{column}"')
+    return "".join(columns)
 
 
 def ssn_hit_v2_candidate_metrics_table_sql(
@@ -524,15 +535,14 @@ def ssn_hit_openalex_check_candidates_sql(*, author_id_col: str) -> str:
 
 
 def ssn_hit_openalex_check_table_sql(*, author_id_col: str) -> str:
+    columns = ",\n            ".join(
+        f'"{column}" {sql_type}' for column, sql_type in _OPENALEX_CHECK_COLUMNS
+    )
     return f"""
         CREATE OR REPLACE TABLE {PARQUET_AUTHOR_MATCH_OPENALEX_CHECK_TABLE} (
             name_key VARCHAR,
             "{author_id_col}" VARCHAR,
-            "{KTP_OPENALEX_TOP_AUTHOR_ID_COL}" VARCHAR,
-            "{KTP_OPENALEX_MATCH_COL}" BOOLEAN,
-            "{KTP_OPENALEX_REUSED_COL}" BOOLEAN,
-            "{KTP_OPENALEX_RESPONSE_CODE_COL}" INTEGER,
-            "{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}" BIGINT
+            {columns}
         )
     """
 

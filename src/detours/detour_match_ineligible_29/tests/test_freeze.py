@@ -75,7 +75,6 @@ from src.helpers.procedures import ParquetMatchProcedure, XlsxMatchProcedure
 from src.helpers.schema import (
     DOCX_INNERDICT_TABLE,
     PARQUET_ALL_HITS_TABLE,
-    PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
     PARQUET_AUTHOR_PAPERS_TABLE,
     PARQUET_INNERDICT_TABLE,
 )
@@ -85,6 +84,8 @@ from src.helpers.vars import (
     KTP_FRAGMENT_COL,
     KTP_FRAGMENT_TYPE_COL,
     KTP_OPENALEX_MATCH_COL,
+    KTP_SSN_HIT_RULE_KEY,
+    KTP_SSN_HIT_WORKS_COUNT_RAW_COL,
     KTP_SSN_SUM_HIT_1PCT_COL,
     KTP_SSN_TOP_OLDEST_PAPERS_COL,
     KTP_SSNAD_MATCH_COL,
@@ -137,10 +138,6 @@ def test_titles_reuse_nulls_and_log_only_missing_to_private_resource(
     log = Path(files[TITLE_LOG_KEY]["path"])
     with duckdb.connect(config=RESOURCE_POOR_DUCKDB_CONFIG) as conn:
         _select_ids(conn, ["A1", "A2"])
-        assert conn.execute(f"""
-            SELECT name_key, "{KTP_SSNAD_MATCH_COL}", "{KTP_OPENALEX_MATCH_COL}"
-            FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} ORDER BY name_key
-        """).fetchall() == [("A1", None, None), ("A2", None, None)]
         conn.execute(f"""
             CREATE TABLE {PARQUET_AUTHOR_PAPERS_TABLE} AS SELECT * FROM (VALUES
             ('A1', 'A1', 'W1'), ('A1', 'A1', 'W2'), ('A2', 'A2', 'W3')
@@ -150,7 +147,7 @@ def test_titles_reuse_nulls_and_log_only_missing_to_private_resource(
                 '2020-01-01' AS "{SSNP_DATE_COL}" FROM {PARQUET_AUTHOR_PAPERS_TABLE}
         """)
         for table in ("first_lookup", "repeat_lookup"):
-            _work_titles(conn, title_inputs, table, "papers")
+            _work_titles(conn, title_inputs, table, "papers", print)
             assert conn.execute(f"SELECT * FROM {table} ORDER BY paperid").fetchall() == [
                 ("W1", "Cached"), ("W2", None), ("W3", "Fetched"),
             ]
@@ -187,6 +184,11 @@ def test_direct_id_batch_keeps_zero_hits(title_inputs: PipelineConfig) -> None:
             }
     REPL.write_text(title_inputs.model_dump_json())
     retrieved = _ssn_innerdicts_by_author_id(["A1", "A2"])
+    for row in retrieved.values():
+        assert row.data[KTP_SSNAD_MATCH_COL] is None
+        assert row.data[KTP_SSN_HIT_RULE_KEY] is None
+        assert row.data[KTP_OPENALEX_MATCH_COL] is None
+        assert row.data[KTP_SSN_HIT_WORKS_COUNT_RAW_COL] == 1
     assert retrieved["A1"].data[KTP_SSN_SUM_HIT_1PCT_COL] == 1
     zero = retrieved["A2"].data
     assert zero[KTP_SSN_SUM_HIT_1PCT_COL] == 0

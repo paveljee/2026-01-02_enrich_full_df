@@ -8,6 +8,7 @@ Sample SHA-256 441ae9a896d021d5cd5ecce66b5aaaa318bfa2ff8ac469b1f5c34f9c3d148fae,
 
 ## Implementation handoff
 
+- Dec 27, after 96841b6: applied the operator-approved T1–T6 and S1–S4 (including S1a) delimiters in the worktree. Step 9 shares the title joins/fetch loop and calls the appropriate after-append action. Direct-ID input now supplies IDs only; the shared projection supplies typed null decisions and reads works_count from author_details. 22 focused tests passed. Synthetic ordinary v1/v2 outputs match 96841b6 (./logs/prepare-29-check-20261227T083117Z.dBvJef.log); overlap/NULL precedence and partial-failure resume verified (./logs/prepare-29-check-20261227T083202Z.yCf12o.log). No live calls or config changes.
 - Dec 27: Operator requested protected/src/backend/patch_ineligible_29.py for RESOLVED_29_KEY, STAGING_29, staging_29_positions and apply_resolved_29. Backend vars.py unchanged from HEAD. The AI Augment loader guards activation and passes only the configured entry to apply_resolved_29.
 - _apply_checked_replacements checks exact staging membership once per key and preserved draws. Rank, cohort and empty Codex are established upstream by freeze.
 - Dec 27: Operator extracted register_ssn_parquets, materialize_ssn_papers and materialize_selected_ssn. Applied only the requested Step 9 import/call/binding, CTE parentheses and formatting fixes; replaced detour-side temporary signatures with real imports and removed the test skip. DRAFT remains write-if-absent; move old scratch draft aside to generate a new one.

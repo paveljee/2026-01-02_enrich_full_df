@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import duckdb
@@ -20,21 +20,15 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
 from src.helpers.config import PipelineConfig
 from src.helpers.data_models.outerdict import InnerDict, OuterDict
 from src.helpers.data_models.sourcekey import FragmentType, ResourceGroup
-from src.helpers.duckdb_utils import append_innerdicts_from_jsonlines_table
+from src.helpers.duckdb_utils import append_innerdicts_from_jsonlines_table, duckdb_string_literal
 from src.helpers.files import file_sha256
 from src.helpers.jsonlines import dumps_jsonlines
-from src.helpers.openalex import (
-    chunk_openalex_work_title_paperids,
-    fetch_openalex_work_titles_batch,
-    openalex_work_title_rows_from_log,
-)
+from src.helpers.openalex import openalex_work_title_rows_from_log
 from src.helpers.procedures import DocxMatchProcedure, ParquetMatchProcedure, XlsxMatchProcedure
 from src.helpers.resources import register_resource, register_ssn_parquets
 from src.helpers.schema import (
-    PARQUET_ALL_HITS_TABLE,
     PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
     PARQUET_AUTHOR_MATCH_TABLE,
-    PARQUET_AUTHOR_PAPERS_TABLE,
     PARQUET_INNERDICT_TABLE,
 )
 from src.helpers.vars import (
@@ -42,30 +36,14 @@ from src.helpers.vars import (
     KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
     KTP_LAST_NAME_COL,
-    KTP_OPENALEX_MATCH_COL,
-    KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL,
-    KTP_OPENALEX_RESPONSE_CODE_COL,
-    KTP_OPENALEX_REUSED_COL,
-    KTP_OPENALEX_TOP_AUTHOR_ID_COL,
-    KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL,
-    KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL,
-    KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL,
-    KTP_SSN_HIT_RULE_KEY,
-    KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL,
-    KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL,
-    KTP_SSN_HIT_WORKS_COUNT_RAW_COL,
-    KTP_SSNAD_MATCH_COL,
     OPENALEX_PAPER_TITLE_LOG_KEY,
     OPENALEX_PAPER_TITLE_PARQUET_KEY,
     OPENALEX_TITLE_COL,
     SSNAD_AUTHORID_COL,
-    SSNAD_WORKS_COUNT_COL,
-    SSNP_DATE_COL,
     SSNP_PAPERID_COL,
-    TOP_K_WORKS,
 )
 from src.steps.step_09_match_parquet import (
-    _openalex_work_title_needed_paperids_sql,
+    materialize_openalex_work_titles,
     materialize_selected_ssn,
     materialize_ssn_papers,
 )
@@ -88,6 +66,7 @@ from ..helpers.vars import AUTHOR_ID_PATTERN, BASE, FROZEN, MASK_KEY, REPL, TITL
 
 def _work_titles(
     conn: duckdb.DuckDBPyConnection, config: PipelineConfig, title_table: str, papers_table: str,
+    log_tag: Callable[[str, str], None],
 ) -> None:
     files = config.files_config
     meta = files[TITLE_LOG_KEY]
@@ -108,35 +87,43 @@ def _work_titles(
         expected_hash=meta[RESOURCE_SHA256_KEY],
     )
     print(f"Registered {Path(parquet)}: {parquet.hash}")
-    needed = _openalex_work_title_needed_paperids_sql(
-        author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
-        all_hits_table=PARQUET_ALL_HITS_TABLE,
-        selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
-        papers_table=papers_table, author_id_col=SSNAD_AUTHORID_COL,
-        paperid_col=SSNP_PAPERID_COL, date_col=SSNP_DATE_COL, top_k_works=TOP_K_WORKS,
-    )
+
+    supplement = f"{title_table}_supplement"
+
+    def load_supplement() -> None:
+        rows = openalex_work_title_rows_from_log(path)
+        conn.execute(f"""
+            CREATE OR REPLACE TEMP TABLE {supplement} (
+                "{SSNP_PAPERID_COL}" VARCHAR, "{OPENALEX_TITLE_COL}" VARCHAR
+            )
+        """)
+        if rows:
+            conn.executemany(f"INSERT INTO {supplement} VALUES (?, ?)",
+                             [(paper, title) for paper, title, _ in rows])
+
+    def refresh_after_append() -> None:
+        print(f"{TITLE_LOG_KEY} SHA-256 for {REPL}: {file_sha256(path)}")
+        load_supplement()
+
+    load_supplement()
     # Presence, not a non-null title, means OpenAlex has already answered.
-    titles = {paper: title for paper, title, _ in openalex_work_title_rows_from_log(path)}
-    rows = conn.execute(f"""
-        SELECT n.paperid, t."{SSNP_PAPERID_COL}", t."{OPENALEX_TITLE_COL}"
-        FROM ({needed}) n LEFT JOIN read_parquet(?) t
-          ON n.paperid = CAST(t."{SSNP_PAPERID_COL}" AS VARCHAR)
-        ORDER BY n.paperid
-    """, [str(Path(parquet))]).fetchall()
-    titles.update({paper: title for paper, cached, title in rows if cached is not None})
-    missing = [paper for paper, _, _ in rows if paper not in titles]
-    print(f"Work titles: {len(rows)} required; {len(missing)} to fetch")
-    try:
-        for batch in chunk_openalex_work_title_paperids(missing):
-            result = fetch_openalex_work_titles_batch(paperids=batch, log_path=path)
-            titles.update(result.titles_by_paperid)
-    finally:
-        if missing:
-            print(f"{TITLE_LOG_KEY} SHA-256 for {REPL}: {file_sha256(path)}")
-    conn.execute(f"CREATE TEMP TABLE {title_table} (paperid VARCHAR, title VARCHAR)")
-    if rows:
-        conn.executemany(f"INSERT INTO {title_table} VALUES (?, ?)",
-                         [(paper, titles[paper]) for paper, _, _ in rows])
+    title_source_sql = f"""(
+        WITH baseline AS (
+            SELECT "{SSNP_PAPERID_COL}", "{OPENALEX_TITLE_COL}"
+            FROM read_parquet({duckdb_string_literal(str(Path(parquet)))})
+        )
+        SELECT "{SSNP_PAPERID_COL}", "{OPENALEX_TITLE_COL}" FROM baseline
+        UNION ALL
+        SELECT "{SSNP_PAPERID_COL}", "{OPENALEX_TITLE_COL}" FROM {supplement}
+        ANTI JOIN baseline USING ("{SSNP_PAPERID_COL}")
+    )"""
+    materialize_openalex_work_titles(
+        conn, title_table, papers_table,
+        title_source_sql=title_source_sql,
+        log_path=path,
+        after_append=refresh_after_append,
+        log_tag=log_tag,
+    )
 
 
 def _select_ids(conn: duckdb.DuckDBPyConnection, author_ids: list[str]) -> None:
@@ -150,23 +137,7 @@ def _select_ids(conn: duckdb.DuckDBPyConnection, author_ids: list[str]) -> None:
     # Explicit selection supplies no name match, outlier decision or author search.
     conn.execute(f"""
         CREATE TEMP VIEW {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} AS
-        SELECT *,
-            NULL::VARCHAR AS "{KTP_FIRST_NAME_COL}",
-            NULL::VARCHAR AS "{KTP_LAST_NAME_COL}",
-            NULL::VARCHAR AS "{KTP_SSNAD_MATCH_COL}",
-            NULL::VARCHAR AS "{KTP_SSN_HIT_RULE_KEY}",
-            NULL::BOOLEAN AS "{KTP_SSN_HIT_SUM_HIT_1PCT_IS_TUKEY_OUTLIER_COL}",
-            NULL::BOOLEAN AS "{KTP_SSN_HIT_WORKS_COUNT_IS_TUKEY_OUTLIER_COL}",
-            NULL::BOOLEAN AS "{KTP_SSN_HIT_CITED_BY_COUNT_IS_TUKEY_OUTLIER_COL}",
-            NULL::BOOLEAN AS "{KTP_SSN_HIT_ROW_HAS_TUKEY_OUTLIER_COL}",
-            NULL::BIGINT AS "{KTP_SSN_HIT_WORKS_COUNT_RAW_COL}",
-            NULL::BOOLEAN AS "{KTP_SSN_HIT_FALLBACK_NO_TUKEY_OUTLIER_COL}",
-            NULL::VARCHAR AS "{KTP_OPENALEX_TOP_AUTHOR_ID_COL}",
-            NULL::BOOLEAN AS "{KTP_OPENALEX_MATCH_COL}",
-            NULL::BOOLEAN AS "{KTP_OPENALEX_REUSED_COL}",
-            NULL::INTEGER AS "{KTP_OPENALEX_RESPONSE_CODE_COL}",
-            NULL::BIGINT AS "{KTP_OPENALEX_RECEIVED_AT_UNIX_USEC_COL}"
-        FROM {PARQUET_AUTHOR_MATCH_TABLE}
+        SELECT * FROM {PARQUET_AUTHOR_MATCH_TABLE}
     """)
 
 
@@ -181,7 +152,7 @@ def _ssn_innerdicts_by_author_id(author_ids: list[str]) -> dict[str, InnerDict]:
     outer = OuterDict()
     with duckdb.connect() as conn:
         def materialize_titles(title_table: str, papers_table: str) -> None:
-            _work_titles(conn, config, title_table, papers_table)
+            _work_titles(conn, config, title_table, papers_table, log_tag)
 
         _select_ids(conn, author_ids)
         materialize_ssn_papers(conn, config, log_tag)
@@ -195,8 +166,6 @@ def _ssn_innerdicts_by_author_id(author_ids: list[str]) -> dict[str, InnerDict]:
     rows = [row for group in outer.values() for row in group]
     require(Counter(row.data[KTP_FRAGMENT_COL] for row in rows) == Counter(author_ids),
             f"Missing or ambiguous author records: {author_ids}")
-    for row in rows:
-        row.data[KTP_SSN_HIT_WORKS_COUNT_RAW_COL] = row.data[SSNAD_WORKS_COUNT_COL]
     return {row.data[KTP_FRAGMENT_COL]: row for row in rows}
 
 
