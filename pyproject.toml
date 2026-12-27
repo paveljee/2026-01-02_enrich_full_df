@@ -357,14 +357,7 @@ cwd = "."
 
 
 [tool.pixi.tasks.review-of-29]
-cmd = """
-bash -c '
-  set -e
-  pixi run -q -e detour-ai-augment python - <<PY
-
-PY
-'
-"""
+cmd = "pixi run -q -e detour-ai-augment python -m src.detours.detour_match_ineligible_29.review_of_29"
 cwd = "."
 
 
@@ -1238,7 +1231,7 @@ depends-on = [
 ]
 
 [tool.pixi.feature.detour-ai-augment.tasks.prepare-29]
-description = "Prepare the final 29 researchers: collect, review"
+description = "Prepare the final 29 researchers: precollect, collect, draft, freeze. An optional report is also available."
 cmd = "python -m src.detours.detour_match_ineligible_29"
 cwd = "."
 

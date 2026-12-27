@@ -1,144 +1,139 @@
-from collections import Counter
 import hashlib
 import json
-import sys
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
-import duckdb
-
-from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_context import (
-    _derive_ai_augment_singular_outerdicts,
-    _load_release_batches,
+from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (  # noqa: E501
+    AiAugmentSingularOuterDict,
 )
-from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    AiAugmentIneligibilityCategory as Category,
-)
-from src.detours.detour_match_ineligible_29.helpers.vars import MASK_FILENAME
 from src.helpers.outerdict_utils import serialize_outerdict_mask
 
-config = json.loads(Path("config_ai_augment.json").read_text(encoding="utf-8"))
-release_map = Path(config["files_config"]["map_subset_0_to_batch"]["path"])
-conn = duckdb.connect(config["db_file"], read_only=True)
-output = Path("tmp/manual_outerdict_mask_subset_x_29_blueprint.json")
+from ..helpers import (
+    card_rows,
+    mask_row,
+    read_json,
+    sample_path,
+    sample_targets,
+    source_db,
+    source_key,
+    ssn_filename,
+    write,
+)
+from ..helpers.vars import BASE, BLUEPRINT
 
-try:
-    conn.execute("SET threads=1")
-    conn.execute("SET memory_limit = ?", ["128MB"])
-    blueprints = _derive_ai_augment_singular_outerdicts(
-        conn, _load_release_batches(release_map), sample_seed=config["sample_seed"]
+
+def precollect(config_path: Path = BASE) -> None:
+    config = read_json(config_path)
+    db_path = sample_path(config) if config_path == BASE else Path(config["db_file"])
+    print(f"Sample database: {db_path}")
+    with source_db(db_path) as conn:
+        chosen = sample_targets(conn, config).values()
+    assert all(len(b.draw_numbers) == 1 for b in chosen), "Expected one draw per selected NameKey"
+
+    ssn_counts = [(b, len(b.ssn_innerdicts)) for b in chosen]
+    counts = Counter(min(n, 2) for _, n in ssn_counts)
+    if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
+        raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
+
+    ordered = sorted(
+        ssn_counts, key=lambda pair: (min(pair[1], 2), pair[1], pair[0].namekey.to_json_key())
     )
-finally:
-    conn.close()
+    result = {
+        b.namekey.to_json_key(): [mask_row(source_key(row)) for row in card_rows(b)]
+        for b, _ in ordered
+    }
 
-wanted = {
-    Category.STAGING_PARTITION_2,
-    Category.STAGING_PARTITION_4_XLSX_NON_EXACT,
-    Category.STAGING_PARTITION_4_MULTIPLE_SSN,
-}
-chosen = [b for b in blueprints if b.ai_augment_ineligibility_category in wanted]
-assert all(len(b.draw_numbers) == 1 for b in chosen), "Expected one draw per selected NameKey"
+    write(BLUEPRINT, serialize_outerdict_mask(result))
+    print("SSN ktp.filename:", json.dumps(ssn_filename(chosen)))
+    print(f"Wrote {len(result)} NameKeys to {repr(str(BLUEPRINT))}.")
 
-ssn_counts = [(b, len(b.ssn_innerdicts)) for b in chosen]
-counts = Counter(min(n, 2) for _, n in ssn_counts)
-if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
-    raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
+    # =========================================
+    # Verification of Codex-generated Markdown.
+    # Prior, the generated Markdown was copied
+    # and pasted from Codex to a file by
+    # a human, recorded in Stone Transparency
+    # research software.  Please find that full
+    # file at the end of the Pixi task.
+    # According to Moti Mizrahi et al., LLMs
+    # are "bullshit machines", and this task
+    # checks against that.
+    # Signed off: paveljee
+    # =========================================
 
-ordered = sorted(
-    ssn_counts, key=lambda pair: (min(pair[1], 2), pair[1], pair[0].namekey.to_json_key())
-)
-result = {
-    b.namekey.to_json_key(): [{
-        "ktp.filename": MASK_FILENAME,
-        "ktp.fragment": {"type": "author_id", "author_id": ""},
-    }]
-    for b, _ in ordered
-}
+    gen_md_path = Path("tmp/29.md")
+    # This will be used to reproduce the Markdown
+    # table should all checks pass.
+    # signed off: paveljee
+    reproduced_md_path = Path("tmp/29-reproduced.md")
 
-output.write_text(serialize_outerdict_mask(result), encoding="utf-8")
-print(f"Wrote {len(result)} placeholder NameKeys to {repr(str(output))}.")
+    if not gen_md_path.exists():
+        print("Generated Markdown file does not exist - skipping the check.")
+        return
+    lines = gen_md_path.read_text(encoding="utf-8").splitlines()
 
-# =========================================
-# Verification of Codex-generated Markdown.
-# Prior, the generated Markdown was copied
-# and pasted from Codex to a file by 
-# a human, recorded in Stone Transparency
-# research software.  Please find that full 
-# file at the end of the Pixi task.
-# According to Moti Mizrahi et al., LLMs 
-# are "bullshit machines", and this task 
-# checks against that.
-# Signed off: paveljee
-# =========================================
-
-gen_md_path = Path("tmp/29.md")
-# This will be used to reproduce the Markdown 
-# table should all checks pass.
-# signed off: paveljee
-reproduced_md_path = Path("tmp/29-reproduced.md")
-
-if not gen_md_path.exists():
-    print(f"Generated Markdown file does not exist - skipping the check.")
-    sys.exit(0)
-lines = gen_md_path.read_text(encoding="utf-8").splitlines()
-
-# Generated Markdown was sloppy in the sense that 
-# it did not figure out to order the rest properly.
-# Therefore need the sloppy order here.
-# signed off: paveljee
-gen_ordered = sorted(
-    ssn_counts, key=lambda pair: (min(pair[1], 2), pair[0].namekey.to_json_key())
-)
-
-MARKDOWN_HEADER = (
-    "| Order | Exact DB NameKey | Draw | SSN count |",
-    "|---|---|---:|---:|",
-)
-
-def markdown_row_values(b, ssn_count):
-    return (
-        "None" if ssn_count == 0 else "One; XLSX review" if ssn_count == 1 else "Multiple",
-        f"{b.namekey.first_name} {b.namekey.last_name}".replace("  ", "␠ "),
-        b.draw_numbers[0],
-        str(ssn_count),
+    # Generated Markdown was sloppy in the sense that
+    # it did not figure out to order the rest properly.
+    # Therefore need the sloppy order here.
+    # signed off: paveljee
+    gen_ordered = sorted(
+        ssn_counts, key=lambda pair: (min(pair[1], 2), pair[0].namekey.to_json_key())
     )
 
-expected_rows = [markdown_row_values(b, ssn_count) for b, ssn_count in gen_ordered]
+    MARKDOWN_HEADER = (
+        "| Order | Exact DB NameKey | Draw | SSN count |",
+        "|---|---|---:|---:|",
+    )
 
-if tuple(lines[:2]) != MARKDOWN_HEADER:
-    raise RuntimeError("Unexpected table header in generated Markdown")
-actual_rows = []
-for line in lines[2:]:
-    if not line.strip():
-        continue
-    cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-    if len(cells) != 4:
-        raise RuntimeError(f"Invalid generated Markdown row: {line}")
-    actual_rows.append(tuple(cells))
-if len(actual_rows) != len(expected_rows):
-    raise RuntimeError(f"Generated Markdown has {len(actual_rows)} rows; expected {len(expected_rows)}")
-for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, strict=True), 1):
-    if actual != expected:
-        raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
+    def markdown_row_values(
+        b: AiAugmentSingularOuterDict, ssn_count: int,
+    ) -> tuple[str, str, str, str]:
+        return (
+            "None" if ssn_count == 0 else "One; XLSX review" if ssn_count == 1 else "Multiple",
+            f"{b.namekey.first_name} {b.namekey.last_name}".replace("  ", "␠ "),
+            b.draw_numbers[0],
+            str(ssn_count),
+        )
 
-print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
+    expected_rows = [markdown_row_values(b, ssn_count) for b, ssn_count in gen_ordered]
 
-def render_markdown(rows):
-    rendered = list(MARKDOWN_HEADER)
-    for b, ssn_count in rows:
-        order, name, draw, count = markdown_row_values(b, ssn_count)
-        rendered.append(f"| {order} | {name} | {draw} | {count} |")
-    return "\\n".join(rendered) + "\\n"
+    if tuple(lines[:2]) != MARKDOWN_HEADER:
+        raise RuntimeError("Unexpected table header in generated Markdown")
+    actual_rows = []
+    for line in lines[2:]:
+        if not line.strip():
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 4:
+            raise RuntimeError(f"Invalid generated Markdown row: {line}")
+        actual_rows.append(tuple(cells))
+    if len(actual_rows) != len(expected_rows):
+        raise RuntimeError(
+            f"Generated Markdown has {len(actual_rows)} rows; expected {len(expected_rows)}"
+        )
+    for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, strict=True), 1):
+        if actual != expected:
+            raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
 
-original_hash = hashlib.sha256(gen_md_path.read_bytes()).hexdigest()
-reproduced_hash = hashlib.sha256(render_markdown(gen_ordered).encode("utf-8")).hexdigest()
-assert reproduced_hash == original_hash, (
-    f"Markdown SHA-256 mismatch: {reproduced_hash} != {original_hash}"
-)
-print(f"Reproduced Markdown; hashes match: {reproduced_hash}.")
-reproduced_md_path.write_bytes(
-    render_markdown(ordered).encode("utf-8")
-)
-print(f"Reordered and saved reproduced Markdown to {repr(str(reproduced_md_path))}.")
+    print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
+
+    def render_markdown(rows: Iterable[tuple[AiAugmentSingularOuterDict, int]]) -> str:
+        rendered = list(MARKDOWN_HEADER)
+        for b, ssn_count in rows:
+            order, name, draw, count = markdown_row_values(b, ssn_count)
+            rendered.append(f"| {order} | {name} | {draw} | {count} |")
+        return "\n".join(rendered) + "\n"
+
+    original_hash = hashlib.sha256(gen_md_path.read_bytes()).hexdigest()
+    reproduced_hash = hashlib.sha256(render_markdown(gen_ordered).encode("utf-8")).hexdigest()
+    assert reproduced_hash == original_hash, (
+        f"Markdown SHA-256 mismatch: {reproduced_hash} != {original_hash}"
+    )
+    print(f"Reproduced Markdown; hashes match: {reproduced_hash}.")
+    reproduced_md_path.write_bytes(
+        render_markdown(ordered).encode("utf-8")
+    )
+    print(f"Reordered and saved reproduced Markdown to {repr(str(reproduced_md_path))}.")
 
 # The Codex-generated Markdown file; expected
 # SHA256 hash sum (with a trailing newline):

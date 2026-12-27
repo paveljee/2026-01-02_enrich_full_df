@@ -9,10 +9,6 @@ from typing import Any, TypeAlias
 import duckdb
 
 import src.helpers.openalex as ox
-from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_registered_resource import (  # noqa: E501
-    RESOURCE_PATH_KEY,
-    RESOURCE_SHA256_KEY,
-)
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     DRAW_PILOT_PREFIX,
     AiAugmentCohort,
@@ -28,7 +24,6 @@ from src.helpers.data_models.outerdict import InnerDict, MatchingProcedure, Name
 from src.helpers.data_models.sourcekey import FragmentType
 from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
 from src.helpers.name_matching import xlsx_v3_innerdicts
-from src.helpers.outerdict_utils import serialize_outerdict_mask
 from src.helpers.procedures import ParquetMatchProcedure, XlsxMatchProcedure
 from src.helpers.schema import (
     DOCX_INNERDICT_TABLE,
@@ -40,85 +35,43 @@ from src.helpers.schema import (
 )
 from src.helpers.vars import (
     DRAW_LABEL,
-    KTP_FILENAME_COL,
     KTP_FRAGMENT_COL,
-    KTP_FRAGMENT_TYPE_COL,
     KTP_INNERDICT_JSONLINES_COL,
     KTP_NAMEKEY_COL,
     OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
 )
 
-from ..helpers import read_json, require, source_db, verify, write
+from ..helpers import (
+    MaskSourceKey,
+    read_json,
+    require,
+    source_db,
+    source_key,
+    ssn_filename,
+    verify,
+    write,
+)
 from ..helpers.vars import (
-    AUTHOR_ID_PATTERN,
     CONFIG_MODE3_HASH,
     DONOR,
     DRAFT,
-    LOG,
-    MASK_FILENAME,
-    MASK_KEY,
     MODE3,
     OUTERDICT_MASK_EXCLUDED_TABLE,
     REGISTRY_SQL,
     REPORT,
     SAMPLES_SQL,
-    START,
 )
+from .draft import mask_ids
 
-_SourceKey: TypeAlias = tuple[str, str, int | str]
 _DonorRows: TypeAlias = tuple[
     Mapping[str, list[str]],
-    Mapping[str, Sequence[_SourceKey]],
+    Mapping[str, Sequence[MaskSourceKey]],
     Mapping[str, tuple[InnerDict, ...]],
     Mapping[str, tuple[str, tuple[InnerDict, ...]]],
 ]
-_ReportCell: TypeAlias = str | int | bool | None | list[_SourceKey]
+_ReportCell: TypeAlias = str | int | bool | None | list[MaskSourceKey]
 
 _DUCKDB_CONFIG: dict[str, Any] = {}  # resource greedy!
-
-
-def mask_ids(
-    mask: Mapping[str, list[dict[str, Any]]], targets: Mapping[str, AiAugmentSingularOuterDict],
-    *, filename: str,
-) -> dict[str, str]:
-    """Returns:  `k: namekey str; v: authorid str`"""
-    require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
-    result = {}
-    for key, rows in mask.items():
-        author = rows[0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value]
-        require(rows == [{KTP_FILENAME_COL: filename,
-                          KTP_FRAGMENT_COL: {"type": FragmentType.AUTHOR_ID.value,
-                                             FragmentType.AUTHOR_ID.value: author}}]
-                and (author == "" or AUTHOR_ID_PATTERN.fullmatch(author) is not None),
-                f"Invalid mask: {key}")
-        result[key] = author
-    return result
-
-
-def proposed_mask(
-    mask: Mapping[str, list[dict[str, Any]]],
-    targets: Mapping[str, AiAugmentSingularOuterDict],
-    ids: Mapping[str, str | None],
-) -> dict[str, str]:
-    original = mask_ids(mask, targets, filename=MASK_FILENAME)
-    manual = {k for k, b in targets.items() if not b.ssn_innerdicts}
-    require(len(manual) == 3 and manual <= {k for k in original if original[k]}
-            and sum(map(bool, original.values())) == 6, "Unexpected six manually resolved IDs")
-    for key, author in original.items():
-        if key in manual:
-            print("Manual exception:", key, author, "OpenAlex:", ids[key])
-        elif author:
-            require(author == ids[key], f"Vetted ID changed for {key}: {author} vs {ids[key]}")
-        else:
-            mask[key][0][KTP_FRAGMENT_COL][FragmentType.AUTHOR_ID.value] = ids[key] or ""
-    for rows in mask.values():
-        rows[0][KTP_FILENAME_COL] = LOG.name
-    return original
-
-
-def source_key(inner: InnerDict) -> _SourceKey:
-    d = inner.data
-    return d[KTP_FILENAME_COL], d[KTP_FRAGMENT_TYPE_COL], d[KTP_FRAGMENT_COL]
 
 
 def load_rows(
@@ -186,7 +139,7 @@ def donor_rows(
     print("Pinned source/donor resource differences:", sorted(registry ^ registered))
 
     aliases: defaultdict[str, list[str]] = defaultdict(list)
-    origins: defaultdict[str, list[_SourceKey]] = defaultdict(list)
+    origins: defaultdict[str, list[MaskSourceKey]] = defaultdict(list)
     order: dict[str, str] = {}
     wanted = set(approved.values()) - {""}   # set of approved authorids
     remaining = set(sample)
@@ -250,11 +203,11 @@ def collate(
         "XLSX added", "XLSX removed",
     ]]
     for k, b in targets.items():  # k: namekey str, 
-                                  # b: AiAugmentSingularOuterDict from the 307 database
+        # b: AiAugmentSingularOuterDict from the 307 database
         author = approved[k]  # authorid from draft mask file
         group = aliases[author]  # all pop namekeys resolving to approved[k]
-                                 # according to draft mask, in draw order
-        awards: dict[_SourceKey, InnerDict] = {}  # collect xlsx rows
+        # according to draft mask, in draw order
+        awards: dict[MaskSourceKey, InnerDict] = {}  # collect xlsx rows
         for alias in group:  # go over all pop namekeys for approved[k] above
             # filter out non-v3 xlsx matches coming from all-mode3 db
             rows = xlsx_v3_innerdicts(NameKey.from_json_key(alias), xlsx[alias])
@@ -306,24 +259,19 @@ def collate(
     return resolved, report
 
 
-def review(
-    files: Mapping[str, Mapping[str, str]],
+def report(
     targets: Mapping[str, AiAugmentSingularOuterDict],
     ids: Mapping[str, str | None],
+    original: Mapping[str, str],
     sample: Sequence[tuple[Any, ...]],
     registry: set[tuple[str, str]],
 ) -> None:
-    """See `collect` for provenance and description of inputs."""
-    entry = files[MASK_KEY]
-    mask_path = verify(Path(entry[RESOURCE_PATH_KEY]), entry[RESOURCE_SHA256_KEY])
-    mask = read_json(mask_path)
-    require(entry[RESOURCE_SHA256_KEY] == START, "Expected the six-ID starting mask")
-    # original contains 29 `namekey: authorid` manually vetted or empty str
-    original = proposed_mask(mask, targets, ids)
-    if not DRAFT.exists():
-        write(DRAFT, serialize_outerdict_mask(mask))
+    """See `collect` for provenance and description of inputs.
+    
+    report(targets, ids, original, sample, registry) reads DRAFT; freeze does not."""
+
     # approved contains 29 `namekey: authorid` from ox pop search log
-    approved = mask_ids(read_json(DRAFT), targets, filename=LOG.name)
+    approved = mask_ids(read_json(DRAFT), targets, filename=ssn_filename(targets.values()))
     # the below safeguards against approved differing from original
     require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
     require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
@@ -348,4 +296,4 @@ def review(
     text = buffer.getvalue()
     print(f"{len(resolved)}/29 resolved; draft: {DRAFT}; report: {REPORT}")
     write(REPORT, text)
-    print("Review the report and draft. After any draft edits rerun review before freeze.")
+    print("Review the report and draft. After any draft edits rerun report.")

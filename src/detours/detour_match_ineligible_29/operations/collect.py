@@ -9,20 +9,11 @@ import requests
 
 import src.helpers.openalex as ox
 from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_registered_resource import (  # noqa: E501
-    RESOURCE_PATH_KEY,
     RESOURCE_SHA256_KEY,
 )
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     HTTP_GET_METHOD,
-    MAP_SUBSET_0_TO_BATCH_KEY,
     TEXT_ENCODING,
-)
-from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    AiAugmentIneligibilityCategory as Category,
-)
-from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_context import (
-    _derive_ai_augment_singular_outerdicts,
-    _load_release_batches,
 )
 from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (  # noqa: E501
     AiAugmentSingularOuterDict,
@@ -41,17 +32,15 @@ from src.helpers.vars import (
     KTP_LAST_NAME_COL,
 )
 
-from ..helpers import read_json, require, source_db, verify
+from ..helpers import read_json, require, sample_path, sample_targets, source_db, verify
 from ..helpers.vars import (
     AUTHOR_ID_PATTERN,
     BASE,
-    HOST,
     LOG,
     LOG_KEY,
     REGISTRY_SQL,
     REPL,
     SAMPLES_SQL,
-    SOURCE,
 )
 
 
@@ -62,16 +51,12 @@ def sample_inputs(
 ]:
     """at entrypoint, this is launched with the
     20261125 prod ai augment config."""
-    resource = config["files_config"][MAP_SUBSET_0_TO_BATCH_KEY]
-    batches = _load_release_batches(
-        verify(Path(resource[RESOURCE_PATH_KEY]), resource[RESOURCE_SHA256_KEY])
-    )
     # load main DB (from 20261118 runs)
-    with source_db(verify(HOST / config["db_file"], SOURCE)) as conn:  # see docstring
-        # regular singular outerdicts as of 20261125 prod
-        base = _derive_ai_augment_singular_outerdicts(
-            conn, batches, sample_seed=config["sample_seed"],
-        )
+    with source_db(sample_path(config)) as conn:  # see docstring
+        # regular singular outerdicts as of 20261125 prod but
+        # only the 29 batch - naturally limited to sample only
+        # because other namekeys would not have a category defined
+        targets = sample_targets(conn, config)
         # to recap, population_names is ktp first, last, and pop index;
         # LENGTH(NULL) returns NULL, and WHERE retains only conditions
         # evaluating to TRUE, so this is equivalent to step 6 exclude.
@@ -90,17 +75,6 @@ def sample_inputs(
     population = sorted(
         NameKey(first_name=first, last_name=last).to_json_key() for first, last in pairs
     )
-    categories = {
-        Category.STAGING_PARTITION_2,
-        Category.STAGING_PARTITION_4_XLSX_NON_EXACT,
-        Category.STAGING_PARTITION_4_MULTIPLE_SSN,
-    }
-    # only the 29 batch - naturally limited to sample only
-    # because other namekeys would not have a category defined
-    targets = {
-        b.namekey.to_json_key(): b for b in base
-        if b.ai_augment_ineligibility_category in categories
-    }
     require(len(population) == 19786 and len(sample) == 310 and targets.keys() <= set(population),
             "Unexpected population or missing targets")
     require(

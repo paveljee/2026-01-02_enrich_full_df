@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from src.detours.detour_ai_augment.protected.src.backend.patch_ineligible_29 import RESOLVED_29_KEY
 from src.helpers.duckdb_utils import duckdb_quote_identifier as quote
 from src.helpers.schema import REGISTERED_RESOURCES_TABLE, SAMPLES_WITH_NAMES_VIEW
 from src.helpers.vars import (
@@ -10,6 +11,7 @@ from src.helpers.vars import (
     KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
     KTP_LAST_NAME_COL,
+    OPENALEX_PAPER_TITLE_LOG_KEY,
 )
 
 BASE = Path("config_ai_augment_prod_20261125.json")
@@ -19,10 +21,12 @@ CONFIG_MODE3_HASH = "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52
 HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"
 LOG = Path("data/openalex_author_search_log_population_20261218.jsonl")
 LOG_KEY = "openalex_author_search_log_population"
+TITLE_LOG_KEY = f"{OPENALEX_PAPER_TITLE_LOG_KEY}_29"
+FROZEN = Path("data") / f"{RESOLVED_29_KEY}.jsonl"
+# current manual_outerdict_mask
 MASK_KEY = "manual_outerdict_mask"
 MASK_FILENAME = f"{MASK_KEY}.json"
-# current manual_outerdict_mask
-START = "7213cd9362e820afefdfbbcf7bfae96279825d2f8215709338ec9e2eac4fd89e"
+BLUEPRINT = Path("tmp") / f"{MASK_KEY}_subset_x_29_blueprint.json"
 # main DB from 2026-01-02_enrich_full_df_20261118
 SOURCE = "441ae9a896d021d5cd5ecce66b5aaaa318bfa2ff8ac469b1f5c34f9c3d148fae"
 # established all mode3 DB

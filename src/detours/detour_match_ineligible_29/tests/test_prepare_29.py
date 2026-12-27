@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -20,22 +21,19 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
 from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_singular_outer_dict import (  # noqa: E501
     AiAugmentSingularOuterDict,
 )
-from src.detours.detour_match_ineligible_29.helpers import source_db
+from src.detours.detour_match_ineligible_29.helpers import mask_row, source_db
 from src.detours.detour_match_ineligible_29.helpers.vars import (
     LOG,
-    LOG_KEY,
-    MASK_FILENAME,
     OUTERDICT_MASK_EXCLUDED_TABLE,
     RESOURCE_POOR_DUCKDB_CONFIG,
 )
 from src.detours.detour_match_ineligible_29.operations.collect import searches
-from src.detours.detour_match_ineligible_29.operations.review import (
+from src.detours.detour_match_ineligible_29.operations.draft import mask_ids, proposed_mask
+from src.detours.detour_match_ineligible_29.operations.report import (
     _DUCKDB_CONFIG,
     collate,
     donor_rows,
     load_rows,
-    mask_ids,
-    proposed_mask,
 )
 from src.helpers.data_models.outerdict import InnerDict, NameKey
 from src.helpers.data_models.sourcekey import FragmentType
@@ -152,7 +150,11 @@ def test_malformed_search_is_not_an_empty_result(
 
 def test_proposals_keep_six_vetted_ids_and_flag_disagreements() -> None:
     award = InnerDict.from_mapping({}, XlsxMatchProcedure())
-    ssn = InnerDict.from_mapping({}, ParquetMatchProcedure())
+    filename = '["details.parquet", "authors.parquet"]'
+    ssn = InnerDict.from_mapping({
+        KTP_FILENAME_COL: filename, KTP_FRAGMENT_TYPE_COL: FragmentType.AUTHOR_ID.value,
+        KTP_FRAGMENT_COL: "A3",
+    }, ParquetMatchProcedure())
     targets = {
         str(i): AiAugmentSingularOuterDict(
             namekey=NameKey(first_name=str(i), last_name="Test"), ai_augment_rnd=i + 1,
@@ -163,21 +165,27 @@ def test_proposals_keep_six_vetted_ids_and_flag_disagreements() -> None:
         for i in range(29)
     }
     ids = {k: None if int(k) < 3 else "A" + k for k in targets}
-    mask = {k: [{KTP_FILENAME_COL: "manual_outerdict_mask.json", KTP_FRAGMENT_COL: {
-        "type": FragmentType.AUTHOR_ID.value,
-        FragmentType.AUTHOR_ID.value: "A" + k if int(k) < 6 else "",
-    }}] for k in targets}
-    with pytest.raises(ValueError, match="Vetted ID changed"):
-        proposed_mask(mask, targets, ids | {"3": "A999"})
+
+    def author(value: str) -> dict[str, Any]:
+        return mask_row((filename, FragmentType.AUTHOR_ID.value, value))
+
+    xlsx = mask_row(("source.xlsx", FragmentType.EXCEL_ROW.value, 9))
+    docx = mask_row(("source.docx", FragmentType.DOCX_ROW.value, 2))
+    mask = {k: [xlsx, docx] + ([author("A" + k)] if int(k) < 6 else []) for k in targets}
+    ids["3"] = "A999"
+    mask["6"] += [author("A8"), author("A6")]
+    mask["7"] += [author("A10"), author("A11")]
+    mask["8"] += [author("A12"), author("A13")]
+    ids["8"] = None
     original = proposed_mask(mask, targets, ids)
     assert sum(map(bool, original.values())) == 6
-    filename = "openalex_author_search_log_population_20261218.jsonl"
-    assert all(rows[0][KTP_FILENAME_COL] == filename for rows in mask.values())
-    assert mask_ids(mask, targets, filename=filename) == {k: "A" + k for k in targets}
-    for invalid in (MASK_FILENAME, LOG_KEY):
-        mask["0"][0][KTP_FILENAME_COL] = invalid
-        with pytest.raises(ValueError, match="Invalid mask"):
-            mask_ids(mask, targets, filename=filename)
+    for k in targets:
+        expected = [author("A12"), author("A13")] if k == "8" else [author("A" + k)]
+        assert mask[k] == [xlsx, docx, *expected]
+    assert mask_ids(mask, targets, filename=filename)["8"] == ""
+    mask["0"][-1][KTP_FILENAME_COL] = LOG.name
+    with pytest.raises(ValueError, match="Invalid mask"):
+        mask_ids(mask, targets, filename=filename)
 
 
 def create_innerdict_table(

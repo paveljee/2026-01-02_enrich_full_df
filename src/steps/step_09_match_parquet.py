@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 
 import duckdb
 
-from ..helpers.context import (
-    PipelineContext,
-    PipelineResources,
-    StepResult,
-)
+from ..helpers.config import PipelineConfig
+from ..helpers.context import PipelineContext, StepResult
 from ..helpers.duckdb_utils import (
     append_innerdicts_from_jsonlines_table,
     duckdb_quote_identifier,
@@ -374,6 +372,873 @@ def _openalex_work_title_needed_paperids_sql(
     """
 
 
+def _scalar_int(conn: duckdb.DuckDBPyConnection, sql: str) -> int:
+    row = conn.execute(sql).fetchone()
+    if row is None or row[0] is None:
+        return 0
+    return int(row[0])
+
+
+def materialize_selected_ssn(
+    conn: duckdb.DuckDBPyConnection,
+    config: PipelineConfig,
+    log: Callable[[str], None],
+    log_tag: Callable[[str, str], None],
+    materialize_titles: Callable[[str, str], None],
+    *,
+    direct_ids: bool = False,
+) -> tuple[int, int]:
+    files = config.files_config
+    author_details_path = files["author_details"]["path"]
+    authors_path = files["authors"]["path"]
+    authors_paper_path = files["authors_paper"]["path"]
+    paper_author_affiliation_path = files["paper_author_affiliation"]["path"]
+    affiliations_path = files["affiliations"]["path"]
+    hit_papers0_path = files["hit_papers_0"]["path"]
+    hit_papers1_path = files["hit_papers_1"]["path"]
+    fields_path = files["fields"]["path"]
+    papers_path = files["papers"]["path"]
+
+    author_id_col = SSNAD_AUTHORID_COL
+    authors_author_id_col = normalize_parquet_column_name(SSNAD_RAW_AUTHORID_COL, "ssnau")
+    author_id_raw = SSNAD_RAW_AUTHORID_COL
+    ssn_hit_rule_version = config.match_rule_version.ssn_hit
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER,
+        "Create distinct hit-selected author-id filter view",
+    )
+    conn.execute(ssn_hit_selected_author_ids_view_sql(author_id_col=author_id_col))
+    nonzero_hit_author_ids_count = _scalar_int(
+        conn,
+        f'SELECT COUNT(*) FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW}'
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER,
+        f"Distinct hit-selected author IDs: {nonzero_hit_author_ids_count:,}.",
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "Create full author aggregate payload table (nonzero-hit subset only)",
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY step ahead: list-heavy author aggregation (paper lists + field IDs) "
+        "restricted to hit-selected author matches after pruning.",
+    )
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_AGG_TABLE} AS
+        SELECT
+            ap.name_key AS name_key,
+            ap.authorid AS authorid,
+            {ssn_sum_hit_1pct_sql("h.hit_1pct")} AS "{KTP_SSN_SUM_HIT_1PCT_COL}",
+            LIST(ap.paperid) FILTER (WHERE h.level = 'level0') AS "{SSN_PAPERIDS_LEVEL0_COL}",
+            LIST(ap.paperid) FILTER (WHERE h.level = 'level1') AS "{SSN_PAPERIDS_LEVEL1_COL}",
+            LIST(DISTINCT h.fieldid) AS "{SSN_FIELD_IDS_LIST_COL}"
+        FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
+        LEFT JOIN {PARQUET_ALL_HITS_TABLE} h
+          ON ap.paperid = h.paperid
+        WHERE EXISTS (
+            SELECT 1
+            FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+            WHERE m.name_key = ap.name_key
+              AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
+        )
+        GROUP BY ap.name_key, ap.authorid
+        """
+    )
+    parquet_author_agg_payload_rows = _scalar_int(
+        conn, f"SELECT COUNT(*) FROM {PARQUET_AUTHOR_AGG_TABLE}"
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "Author aggregate payload rows (hit-selected subset): "
+        f"{parquet_author_agg_payload_rows:,}.",
+    )
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched author_details table")
+    author_table = f"ssn_{safe_identifier(Path(author_details_path).stem)}"
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: filtering author_details parquet by distinct hit-selected "
+        f"author IDs ({nonzero_hit_author_ids_count:,}).",
+    )
+    _create_parquet_table(
+        conn,
+        table_name=author_table,
+        path=author_details_path,
+        prefix="ssnad",
+        filename_col=KTP_SSNAD_FILENAME_COL,
+        join_sql=(
+            "JOIN "
+            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
+            f"ON parq.{author_id_raw} = ids.\"{author_id_col}\""
+        ),
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Matched author_details rows: "
+        f"{_scalar_int(conn, f'SELECT COUNT(*) FROM {author_table}'):,}."
+    )
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched authors table")
+    authors_table = f"ssn_{safe_identifier(Path(authors_path).stem)}"
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: filtering authors parquet by distinct hit-selected "
+        f"author IDs ({nonzero_hit_author_ids_count:,}).",
+    )
+    _create_parquet_table(
+        conn,
+        table_name=authors_table,
+        path=authors_path,
+        prefix="ssnau",
+        filename_col=KTP_SSNAU_FILENAME_COL,
+        join_sql=(
+            "JOIN "
+            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
+            f"ON parq.{author_id_raw} = ids.\"{author_id_col}\""
+        ),
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Matched authors rows: "
+        f"{_scalar_int(conn, f'SELECT COUNT(*) FROM {authors_table}'):,}."
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Create matched paper-author-affiliation table",
+    )
+    paper_author_affiliation_table = (
+        f"ssn_{safe_identifier(Path(paper_author_affiliation_path).stem)}"
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: filtering paper_author_affiliation parquet by distinct "
+        f"hit-selected author IDs ({nonzero_hit_author_ids_count:,}); "
+        "this can still be very large.",
+    )
+    _create_parquet_table(
+        conn,
+        table_name=paper_author_affiliation_table,
+        path=paper_author_affiliation_path,
+        prefix="ssnpaa",
+        filename_col=KTP_SSNPAA_FILENAME_COL,
+        join_sql=(
+            "JOIN "
+            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
+            f"ON parq.{SSNAD_RAW_AUTHORID_COL} = ids.\"{author_id_col}\""
+        ),
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Matched paper-author-affiliation rows: "
+        f"{_scalar_int(conn, f'SELECT COUNT(*) FROM {paper_author_affiliation_table}'):,}."
+    )
+
+    ssnpaa_institution_id_col = normalize_parquet_column_name("institutionid", "ssnpaa")
+    ssnpaa_paper_id_col = normalize_parquet_column_name("paperid", "ssnpaa")
+    ssnpaa_author_id_col = normalize_parquet_column_name(SSNAD_RAW_AUTHORID_COL, "ssnpaa")
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched affiliations table")
+    affiliations_table = f"ssn_{safe_identifier(Path(affiliations_path).stem)}"
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: filtering affiliations parquet to institutions "
+        "referenced by matched paper-author-affiliation rows.",
+    )
+    _create_parquet_table(
+        conn,
+        table_name=affiliations_table,
+        path=affiliations_path,
+        prefix="ssnaf",
+        filename_col=KTP_SSNAF_FILENAME_COL,
+        join_sql=(
+            "JOIN ("
+            f"SELECT DISTINCT CAST(\"{ssnpaa_institution_id_col}\" AS VARCHAR) AS institution_id "
+            f"FROM {paper_author_affiliation_table} "
+            f"WHERE \"{ssnpaa_institution_id_col}\" IS NOT NULL "
+            f"AND trim(CAST(\"{ssnpaa_institution_id_col}\" AS VARCHAR)) <> ''"
+            ") ids ON CAST(parq.institution_id AS VARCHAR) = ids.institution_id"
+        ),
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Matched affiliations rows: "
+        f"{_scalar_int(conn, f'SELECT COUNT(*) FROM {affiliations_table}'):,}."
+    )
+
+    ssnaf_institution_id_col = normalize_parquet_column_name("institution_id", "ssnaf")
+    ssnaf_display_name_col = SSNAF_DISPLAY_NAME_COL
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched papers table")
+    papers_columns = parquet_columns(conn, papers_path)
+    papers_raw_paperid_col = _raw_column_for_normalized(
+        papers_columns,
+        prefix="ssnp",
+        normalized_col=SSNP_PAPERID_COL,
+    )
+    _raw_column_for_normalized(
+        papers_columns,
+        prefix="ssnp",
+        normalized_col=SSNP_DATE_COL,
+    )
+    papers_table = f"ssn_{safe_identifier(Path(papers_path).stem)}"
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: filtering papers parquet to papers referenced by "
+        "hit-selected author rows.",
+    )
+    _create_parquet_table(
+        conn,
+        table_name=papers_table,
+        path=papers_path,
+        prefix="ssnp",
+        filename_col=KTP_SSNP_FILENAME_COL,
+        join_sql=(
+            "JOIN ("
+            "SELECT DISTINCT CAST(ap.paperid AS VARCHAR) AS paperid "
+            f"FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap "
+            "WHERE ap.paperid IS NOT NULL "
+            "AND EXISTS ("
+            "SELECT 1 "
+            f"FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m "
+            "WHERE m.name_key = ap.name_key "
+            f"AND CAST(m.\"{author_id_col}\" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)"
+            ")"
+            f") ids ON CAST(parq.{duckdb_quote_identifier(papers_raw_paperid_col)} AS VARCHAR) "
+            "= ids.paperid"
+        ),
+    )
+    papers_stats_row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT "{SSNP_PAPERID_COL}") AS paper_count,
+            COUNT(*) FILTER (
+                WHERE TRY_CAST("{SSNP_DATE_COL}" AS DATE) IS NOT NULL
+            ) AS dated_rows
+        FROM {papers_table}
+        """
+    ).fetchone()
+    papers_rows = int(papers_stats_row[0]) if papers_stats_row else 0
+    papers_distinct = int(papers_stats_row[1]) if papers_stats_row else 0
+    papers_dated_rows = int(papers_stats_row[2]) if papers_stats_row else 0
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Matched papers rows: "
+        f"{papers_rows:,} rows, {papers_distinct:,} distinct papers, "
+        f"{papers_dated_rows:,} dated rows.",
+    )
+
+    parquet_filenames = [
+        parquet_filename(author_details_path),
+        parquet_filename(authors_path),
+        parquet_filename(authors_paper_path),
+        parquet_filename(paper_author_affiliation_path),
+        parquet_filename(affiliations_path),
+        parquet_filename(hit_papers0_path),
+        parquet_filename(hit_papers1_path),
+        parquet_filename(fields_path),
+        parquet_filename(papers_path),
+    ]
+    parquet_filename_payload = json.dumps(parquet_filenames)
+    authors_paper_filename = parquet_filename(authors_paper_path)
+    hit_papers0_filename = parquet_filename(hit_papers0_path)
+    hit_papers1_filename = parquet_filename(hit_papers1_path)
+    fields_filename = parquet_filename(fields_path)
+    papers_filename = parquet_filename(papers_path)
+    paper_author_affiliation_filename = parquet_filename(paper_author_affiliation_path)
+    affiliations_filename = parquet_filename(affiliations_path)
+    ssn_hit_metadata_select = ssn_hit_metadata_select_sql(
+        hit_rule_version=ssn_hit_rule_version,
+        table_alias="m",
+    )
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT, "Create author-level output table")
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        "HEAVY step ahead: joining hit-selected author matches with matched author_details, "
+        "matched authors, and author hit aggregates.",
+    )
+
+    source_draw_sql = f"""
+        SELECT
+            x."{KTP_NAMEKEY_COL}" AS "{KTP_NAMEKEY_COL}",
+            x."{DRAW_LABEL}" AS "{DRAW_LABEL}"
+        FROM (
+            SELECT
+                nk."{KTP_NAMEKEY_COL}" AS "{KTP_NAMEKEY_COL}",
+                s."{DRAW_LABEL}" AS "{DRAW_LABEL}",
+                ROW_NUMBER() OVER (
+                    PARTITION BY nk."{KTP_NAMEKEY_COL}"
+                    ORDER BY
+                        CASE
+                            WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
+                            WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
+                            WHEN s."{DRAW_LABEL}" IS NULL
+                                OR trim(CAST(s."{DRAW_LABEL}" AS VARCHAR)) = '' THEN 3
+                            ELSE 2
+                        END,
+                        COALESCE(
+                            CASE
+                                WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.')
+                                    THEN TRY_CAST(
+                                        split_part(CAST(s."{DRAW_LABEL}" AS VARCHAR), '.', 2)
+                                        AS BIGINT
+                                    )
+                                WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL
+                                    THEN CAST(s."{DRAW_LABEL}" AS BIGINT)
+                                ELSE NULL
+                            END,
+                            999999999
+                        )
+                ) AS draw_rank
+            FROM {OUTERDICT_NAME_VIEW} nk
+            LEFT JOIN {SAMPLES_WITH_NAMES_VIEW} s
+                ON lower(nk."{KTP_FIRST_NAME_COL}") = lower(s."{KTP_FIRST_NAME_COL}")
+                AND lower(nk."{KTP_LAST_NAME_COL}") = lower(s."{KTP_LAST_NAME_COL}")
+        ) x
+        WHERE x.draw_rank = 1
+    """
+    if direct_ids:  # e.g., on reuse by detour_match_ineligible_29
+        source_draw_sql = (
+            f'SELECT name_key AS "{KTP_NAMEKEY_COL}", NULL::VARCHAR AS "{DRAW_LABEL}" '
+            f'FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW}'
+        )
+
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_OUTPUT_TABLE} AS
+        WITH source_draw AS ({source_draw_sql})
+        SELECT
+            m.name_key AS "{KTP_NAMEKEY_COL}",
+            '{parquet_filename_payload}' AS "{KTP_FILENAME_COL}",
+            a."{author_id_col}" AS "{KTP_FRAGMENT_COL}",
+            'author_id' AS "{KTP_FRAGMENT_TYPE_COL}",
+            sd."{DRAW_LABEL}" AS "{DRAW_LABEL}",
+            m."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
+            m."{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}",
+            m."{KTP_SSNAD_MATCH_COL}" AS "{KTP_SSNAD_MATCH_COL}"{ssn_hit_metadata_select},
+            '{authors_paper_filename}' AS "{KTP_SSNAP_FILENAME_COL}",
+            '{hit_papers0_filename}' AS "{KTP_SSNHPL0_FILENAME_COL}",
+            '{hit_papers1_filename}' AS "{KTP_SSNHPL1_FILENAME_COL}",
+            '{fields_filename}' AS "{KTP_SSNF_FILENAME_COL}",
+            '{papers_filename}' AS "{KTP_SSNP_FILENAME_COL}",
+            '{paper_author_affiliation_filename}' AS "{KTP_SSNPAA_FILENAME_COL}",
+            '{affiliations_filename}' AS "{KTP_SSNAF_FILENAME_COL}",
+            a.*,
+            au.*,
+            CAST(agg."{SSN_PAPERIDS_LEVEL0_COL}" AS VARCHAR) AS "{SSN_PAPERIDS_LEVEL0_COL}",
+            CAST(agg."{SSN_PAPERIDS_LEVEL1_COL}" AS VARCHAR) AS "{SSN_PAPERIDS_LEVEL1_COL}",
+            CAST(agg."{SSN_FIELD_IDS_LIST_COL}" AS VARCHAR) AS "{SSN_FIELD_IDS_LIST_COL}",
+            agg."{KTP_SSN_SUM_HIT_1PCT_COL}"
+        FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+        LEFT JOIN source_draw sd
+          ON sd."{KTP_NAMEKEY_COL}" = m.name_key
+        JOIN {author_table} a
+          ON a."{author_id_col}" = m."{author_id_col}"
+        JOIN {authors_table} au
+          ON au."{authors_author_id_col}" = m."{author_id_col}"
+        LEFT JOIN {PARQUET_AUTHOR_AGG_TABLE} agg
+          ON agg.authorid = m."{author_id_col}"
+         AND agg.name_key = m.name_key
+        """
+    )
+    parquet_author_output_rows = _scalar_int(
+        conn, f"SELECT COUNT(*) FROM {PARQUET_AUTHOR_OUTPUT_TABLE}"
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        f"Author-level output rows: {parquet_author_output_rows:,}.",
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY diagnostic ahead: estimate top-paper reduction by scanning author->paper "
+        "rows filtered to hit-selected matches.",
+    )
+    paper_reduction_row = conn.execute(
+        f"""
+        WITH paper_counts AS (
+            SELECT
+                name_key,
+                authorid,
+                COUNT(*) AS paper_count
+            FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
+            WHERE EXISTS (
+                SELECT 1
+                FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+                WHERE m.name_key = ap.name_key
+                  AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
+            )
+            GROUP BY name_key, authorid
+        )
+        SELECT
+            COALESCE(SUM(paper_count), 0) AS total_papers,
+            COALESCE(SUM(LEAST(paper_count, {TOP_K_WORKS})), 0) AS kept_papers
+        FROM paper_counts
+        """
+    ).fetchone()
+    total_papers = int(paper_reduction_row[0]) if paper_reduction_row else 0
+    kept_papers = int(paper_reduction_row[1]) if paper_reduction_row else 0
+    removed_papers = max(total_papers - kept_papers, 0)
+    log(
+        f"Top-{TOP_K_WORKS} paper reduction: kept {kept_papers} of {total_papers}, "
+        f"removed {removed_papers}."
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY diagnostic ahead: estimate oldest-paper reduction by joining "
+        "hit-selected author->paper rows to dated papers metadata.",
+    )
+    oldest_paper_reduction_row = conn.execute(
+        f"""
+        WITH dated_paper_counts AS (
+            SELECT
+                ap.name_key AS name_key,
+                ap.authorid AS authorid,
+                COUNT(DISTINCT CAST(ap.paperid AS VARCHAR)) AS paper_count
+            FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
+            JOIN {papers_table} p
+              ON CAST(p."{SSNP_PAPERID_COL}" AS VARCHAR) = CAST(ap.paperid AS VARCHAR)
+            WHERE ap.paperid IS NOT NULL
+              AND TRY_CAST(p."{SSNP_DATE_COL}" AS DATE) IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+                  WHERE m.name_key = ap.name_key
+                    AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
+              )
+            GROUP BY ap.name_key, ap.authorid
+        )
+        SELECT
+            COALESCE(SUM(paper_count), 0) AS dated_papers,
+            COALESCE(SUM(LEAST(paper_count, {TOP_K_WORKS})), 0) AS kept_papers
+        FROM dated_paper_counts
+        """
+    ).fetchone()
+    oldest_total_papers = (
+        int(oldest_paper_reduction_row[0]) if oldest_paper_reduction_row else 0
+    )
+    oldest_kept_papers = (
+        int(oldest_paper_reduction_row[1]) if oldest_paper_reduction_row else 0
+    )
+    oldest_removed_papers = max(oldest_total_papers - oldest_kept_papers, 0)
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        f"Top-{TOP_K_WORKS} oldest-paper reduction: "
+        f"kept {oldest_kept_papers} of {oldest_total_papers} dated papers, "
+        f"removed {oldest_removed_papers}.",
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY diagnostic ahead: estimate top-institution reduction from matched "
+        "paper-author-affiliation rows.",
+    )
+    institution_reduction_row = conn.execute(
+        f"""
+        WITH institution_counts AS (
+            SELECT
+                m.name_key AS name_key,
+                m."{author_id_col}" AS authorid,
+                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR) AS institution_id,
+                COUNT(DISTINCT paa."{ssnpaa_paper_id_col}") AS paper_count
+            FROM {paper_author_affiliation_table} paa
+            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+              ON CAST(paa."{ssnpaa_author_id_col}" AS VARCHAR)
+                = CAST(m."{author_id_col}" AS VARCHAR)
+            WHERE paa."{ssnpaa_institution_id_col}" IS NOT NULL
+              AND trim(CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)) <> ''
+            GROUP BY
+                m.name_key,
+                m."{author_id_col}",
+                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
+        ),
+        grouped AS (
+            SELECT
+                name_key,
+                authorid,
+                COUNT(*) AS institution_count
+            FROM institution_counts
+            GROUP BY name_key, authorid
+        )
+        SELECT
+            COALESCE(SUM(institution_count), 0) AS total_institutions,
+            COALESCE(SUM(LEAST(institution_count, {TOP_K_INSTITUTIONS})), 0)
+                AS kept_institutions
+        FROM grouped
+        """
+    ).fetchone()
+    total_institutions = int(institution_reduction_row[0]) if institution_reduction_row else 0
+    kept_institutions = int(institution_reduction_row[1]) if institution_reduction_row else 0
+    removed_institutions = max(total_institutions - kept_institutions, 0)
+    log(
+        f"Top-{TOP_K_INSTITUTIONS} institution reduction: "
+        f"kept {kept_institutions} of {total_institutions}, "
+        f"removed {removed_institutions}."
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY diagnostic ahead: expand field-id lists and join fields parquet to "
+        "measure display-name coverage.",
+    )
+    fields_match_row = conn.execute(
+        f"""
+        WITH field_lookup AS (
+            SELECT
+                CAST(fieldid AS VARCHAR) AS field_id,
+                CAST(display_name AS VARCHAR) AS field_display_name
+            FROM read_parquet('{fields_path}')
+        ),
+        expanded_ids AS (
+            SELECT CAST(fid.field_id AS VARCHAR) AS field_id
+            FROM {PARQUET_AUTHOR_AGG_TABLE} a
+            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+              ON a.name_key = m.name_key
+             AND CAST(a.authorid AS VARCHAR) = CAST(m."{author_id_col}" AS VARCHAR)
+            LEFT JOIN LATERAL UNNEST(a."{SSN_FIELD_IDS_LIST_COL}") AS fid(field_id) ON TRUE
+        )
+        SELECT
+            COUNT(*) FILTER (WHERE e.field_id IS NOT NULL) AS total_field_ids,
+            COUNT(*) FILTER (
+                WHERE e.field_id IS NOT NULL
+                  AND fl.field_display_name IS NOT NULL
+            ) AS matched_field_ids
+        FROM expanded_ids e
+        LEFT JOIN field_lookup fl
+          ON e.field_id = fl.field_id
+        """
+    ).fetchone()
+    total_field_ids = int(fields_match_row[0]) if fields_match_row else 0
+    matched_field_ids = int(fields_match_row[1]) if fields_match_row else 0
+    unmatched_field_ids = max(total_field_ids - matched_field_ids, 0)
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "Fields display-name mapping: "
+        f"matched {matched_field_ids}/{total_field_ids} IDs "
+        f"(unmatched: {unmatched_field_ids}).",
+    )
+
+    openalex_work_title_table = "openalex_work_titles"
+    materialize_titles(openalex_work_title_table, papers_table)
+
+    top_oldest_papers_ctes = _top_oldest_papers_ctes_sql(
+        author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
+        selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
+        papers_table=papers_table,
+        title_table=openalex_work_title_table,
+        author_id_col=author_id_col,
+        paperid_col=SSNP_PAPERID_COL,
+        date_col=SSNP_DATE_COL,
+        top_k_works=TOP_K_WORKS,
+    )
+    top_papers_hit_ctes = _top_papers_hit_ctes_sql(
+        author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
+        all_hits_table=PARQUET_ALL_HITS_TABLE,
+        selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
+        title_table=openalex_work_title_table,
+        author_id_col=author_id_col,
+        top_k_works=TOP_K_WORKS,
+    )
+
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        f"Create parquet enriched table (top-{TOP_K_WORKS} hit papers, "
+        f"top-{TOP_K_WORKS} oldest papers, "
+        f"top-{TOP_K_INSTITUTIONS} institutions, concept display names, selected hits)"
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        "HEAVY step ahead: builds final parquet innerdict rows with paper ranking, "
+        "institution ranking, concept display mapping, and draw ordering.",
+    )
+
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_LEGACY_ROWS_INNERDICT_TABLE} AS
+        WITH {top_papers_hit_ctes},
+        {top_oldest_papers_ctes},
+        affiliation_counts AS (
+            SELECT
+                m.name_key AS name_key,
+                m."{author_id_col}" AS authorid,
+                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR) AS institution_id,
+                COUNT(DISTINCT paa."{ssnpaa_paper_id_col}") AS paper_count,
+                MAX(af."{ssnaf_display_name_col}") AS institution_display_name
+            FROM {paper_author_affiliation_table} paa
+            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+              ON CAST(paa."{ssnpaa_author_id_col}" AS VARCHAR)
+                = CAST(m."{author_id_col}" AS VARCHAR)
+            LEFT JOIN {affiliations_table} af
+              ON CAST(af."{ssnaf_institution_id_col}" AS VARCHAR)
+                = CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
+            WHERE paa."{ssnpaa_institution_id_col}" IS NOT NULL
+              AND trim(CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)) <> ''
+            GROUP BY
+                m.name_key,
+                m."{author_id_col}",
+                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
+        ),
+        affiliation_ranked AS (
+            SELECT
+                ac.name_key AS name_key,
+                ac.authorid AS authorid,
+                ac.institution_id AS institution_id,
+                ac.paper_count AS paper_count,
+                ac.institution_display_name AS institution_display_name,
+                ROW_NUMBER() OVER (
+                    PARTITION BY ac.name_key, ac.authorid
+                    ORDER BY ac.paper_count DESC, ac.institution_id
+                ) AS rn
+            FROM affiliation_counts ac
+        ),
+        top_institutions AS (
+            SELECT
+                ar.name_key AS name_key,
+                ar.authorid AS authorid,
+                CAST(
+                    LIST(
+                        json_object(
+                            '{SSNPAA_INSTITUTION_ID_COL}',
+                            'https://openalex.org/' || CAST(ar.institution_id AS VARCHAR),
+                            '{SSNAF_DISPLAY_NAME_COL}',
+                            COALESCE(
+                                ar.institution_display_name,
+                                CAST(ar.institution_id AS VARCHAR)
+                            ),
+                            '{KTP_SSN_COUNT_PAPERID_COL}',
+                            ar.paper_count
+                        )
+                        ORDER BY ar.paper_count DESC, ar.institution_id
+                    )
+                        FILTER (WHERE ar.rn <= {TOP_K_INSTITUTIONS})
+                    AS VARCHAR
+                ) AS "{KTP_SSN_TOP_INSTITUTIONS_COL}"
+            FROM affiliation_ranked ar
+            GROUP BY ar.name_key, ar.authorid
+        ),
+        field_lookup AS (
+            SELECT
+                CAST(f.fieldid AS VARCHAR) AS field_id,
+                CAST(f.display_name AS VARCHAR) AS field_display_name
+            FROM read_parquet('{fields_path}') f
+        ),
+        concept_display AS (
+            SELECT
+                a.name_key AS name_key,
+                a.authorid AS authorid,
+                CAST(
+                    LIST(
+                        DISTINCT COALESCE(
+                            fl.field_display_name,
+                            CAST(fid.field_id AS VARCHAR)
+                        )
+                        ORDER BY COALESCE(
+                            fl.field_display_name,
+                            CAST(fid.field_id AS VARCHAR)
+                        )
+                    )
+                    AS VARCHAR
+                ) AS "{KTP_SSN_FIELD_DISPLAY_NAMES_LIST_COL}"
+            FROM {PARQUET_AUTHOR_AGG_TABLE} a
+            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
+              ON a.name_key = m.name_key
+             AND CAST(a.authorid AS VARCHAR) = CAST(m."{author_id_col}" AS VARCHAR)
+            LEFT JOIN LATERAL UNNEST(a."{SSN_FIELD_IDS_LIST_COL}") AS fid(field_id) ON TRUE
+            LEFT JOIN field_lookup fl
+              ON CAST(fid.field_id AS VARCHAR) = fl.field_id
+            GROUP BY a.name_key, a.authorid
+        ),
+        enriched AS (
+            SELECT
+                v."{KTP_NAMEKEY_COL}",
+                v."{KTP_FILENAME_COL}",
+                v."{KTP_FRAGMENT_COL}",
+                v."{KTP_FRAGMENT_TYPE_COL}",
+                v."{DRAW_LABEL}",
+                v."{KTP_FIRST_NAME_COL}",
+                v."{KTP_LAST_NAME_COL}",
+                v."{KTP_SSNAD_MATCH_COL}",
+                v.* EXCLUDE (
+                    "{KTP_NAMEKEY_COL}",
+                    "{KTP_FILENAME_COL}",
+                    "{KTP_FRAGMENT_COL}",
+                    "{KTP_FRAGMENT_TYPE_COL}",
+                    "{DRAW_LABEL}",
+                    "{KTP_FIRST_NAME_COL}",
+                    "{KTP_LAST_NAME_COL}",
+                    "{KTP_SSNAD_MATCH_COL}",
+                    "{author_id_col}",
+                    "{authors_author_id_col}",
+                    "{SSN_FIELD_IDS_LIST_COL}",
+                    "{SSN_PAPERIDS_LEVEL0_COL}",
+                    "{SSN_PAPERIDS_LEVEL1_COL}"
+                ),
+                tp."{KTP_SSN_TOP_PAPERS_HIT_1PCT_COL}",
+                top_old."{KTP_SSN_TOP_OLDEST_PAPERS_COL}",
+                ti."{KTP_SSN_TOP_INSTITUTIONS_COL}",
+                cd."{KTP_SSN_FIELD_DISPLAY_NAMES_LIST_COL}"
+            FROM {PARQUET_AUTHOR_OUTPUT_TABLE} v
+            LEFT JOIN top_papers tp
+              ON tp.name_key = v."{KTP_NAMEKEY_COL}"
+             AND CAST(tp.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
+            LEFT JOIN top_oldest_papers top_old
+              ON top_old.name_key = v."{KTP_NAMEKEY_COL}"
+             AND CAST(top_old.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
+            LEFT JOIN top_institutions ti
+              ON ti.name_key = v."{KTP_NAMEKEY_COL}"
+             AND CAST(ti.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
+            LEFT JOIN concept_display cd
+              ON cd.name_key = v."{KTP_NAMEKEY_COL}"
+             AND CAST(cd.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
+            WHERE {direct_ids}
+                OR v."{KTP_SSN_SUM_HIT_1PCT_COL}" IS NULL
+                OR v."{KTP_SSN_SUM_HIT_1PCT_COL}" <> 0
+        ),
+        base AS (
+            SELECT *
+            FROM enriched
+        ),
+        {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
+        SELECT * EXCLUDE (
+            row_draw_group, row_draw_num, source_draw_group, source_draw_num
+        )
+        FROM ranked
+        ORDER BY
+            {draw_sort_order_by_sql(
+                source_key_col=KTP_NAMEKEY_COL,
+                filename_col=KTP_FILENAME_COL,
+                fragment_col=KTP_FRAGMENT_COL,
+            )}
+        """
+    )
+    parquet_innerdict_keys, parquet_innerdict_records = (
+        materialize_innerdicts_from_rows_table(
+            conn,
+            source_relation=INNERDICT_SOURCE_RELATIONS[PARQUET_INNERDICT_TABLE],
+            table_name=PARQUET_INNERDICT_TABLE,
+        )
+    )
+    parquet_innerdict_rows = parquet_innerdict_records
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        f"Parquet enriched rows: {parquet_innerdict_rows:,}.",
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
+        "Parquet JSONL innerdict store: "
+        f"{parquet_innerdict_keys:,} source keys / "
+        f"{parquet_innerdict_records:,} records.",
+    )
+
+    return parquet_innerdict_keys, parquet_innerdict_records
+
+
+def materialize_ssn_papers(
+    conn: duckdb.DuckDBPyConnection, config: PipelineConfig,
+    log_tag: Callable[[str, str], None],
+) -> tuple[int, int]:
+    author_id_col = SSNAD_AUTHORID_COL
+    files = config.files_config
+    authors_paper_path = files["authors_paper"]["path"]
+    hit_papers0_path = files["hit_papers_0"]["path"]
+    hit_papers1_path = files["hit_papers_1"]["path"]
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create author->paper table")
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "HEAVY step ahead: author->paper expansion joins matched author rows to "
+        "authors_paper parquet and can grow substantially.",
+    )
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_PAPERS_TABLE} AS
+        SELECT
+            m.name_key AS name_key,
+            m."{author_id_col}" AS authorid,
+            pap.paperid AS paperid
+        FROM {PARQUET_AUTHOR_MATCH_TABLE} m
+        JOIN read_parquet('{authors_paper_path}') pap
+          ON pap.authorid = m."{author_id_col}"
+        """
+    )
+    author_papers_stats_row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT name_key || '|' || CAST(authorid AS VARCHAR)) AS pair_count,
+            COUNT(DISTINCT paperid) AS paper_count
+        FROM {PARQUET_AUTHOR_PAPERS_TABLE}
+        """
+    ).fetchone()
+    author_papers_rows = int(author_papers_stats_row[0]) if author_papers_stats_row else 0
+    author_papers_pair_count = int(author_papers_stats_row[1]) if author_papers_stats_row else 0
+    author_papers_distinct_papers = (
+        int(author_papers_stats_row[2]) if author_papers_stats_row else 0
+    )
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
+        "Author->paper rows: "
+        f"{author_papers_rows:,} rows, "
+        f"{author_papers_pair_count:,} name/author pairs, "
+        f"{author_papers_distinct_papers:,} distinct papers.",
+    )
+
+    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF, "Create hits union table")
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "HEAVY step ahead: materializing hit tables union from 2 parquet files "
+        f"filtered to author->paper distinct papers ({author_papers_distinct_papers:,}) "
+        "for reuse in multiple downstream queries.",
+    )
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE {PARQUET_ALL_HITS_TABLE} AS
+        WITH needed_papers AS (
+            SELECT DISTINCT paperid
+            FROM {PARQUET_AUTHOR_PAPERS_TABLE}
+        )
+        SELECT h.paperid, h.fieldid, h."Hit_1pct" AS hit_1pct, 'level0' AS level
+        FROM read_parquet('{hit_papers0_path}') h
+        JOIN needed_papers p
+          ON p.paperid = h.paperid
+        UNION ALL
+        SELECT h.paperid, h.fieldid, h."Hit_1pct" AS hit_1pct, 'level1' AS level
+        FROM read_parquet('{hit_papers1_path}') h
+        JOIN needed_papers p
+          ON p.paperid = h.paperid
+        """
+    )
+    all_hits_stats_row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT paperid) AS paper_count,
+            COUNT(DISTINCT fieldid) AS field_count
+        FROM {PARQUET_ALL_HITS_TABLE}
+        """
+    ).fetchone()
+    all_hits_rows = int(all_hits_stats_row[0]) if all_hits_stats_row else 0
+    all_hits_distinct_papers = int(all_hits_stats_row[1]) if all_hits_stats_row else 0
+    all_hits_distinct_fields = int(all_hits_stats_row[2]) if all_hits_stats_row else 0
+    log_tag(
+        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
+        "Hits union materialized: "
+        f"{all_hits_rows:,} rows, "
+        f"{all_hits_distinct_papers:,} papers, "
+        f"{all_hits_distinct_fields:,} fields.",
+    )
+
+    return author_papers_rows, all_hits_rows
+
+
 def run(context: PipelineContext) -> StepResult:
     if context.outer_dict is None:
         raise ValueError("OuterDict not initialized. Run build_outerdict first.")
@@ -390,14 +1255,6 @@ def run(context: PipelineContext) -> StepResult:
     conn: duckdb.DuckDBPyConnection = context.conn
     files = context.config.files_config
     author_details_path = files["author_details"]["path"]
-    authors_path = files["authors"]["path"]
-    authors_paper_path = files["authors_paper"]["path"]
-    paper_author_affiliation_path = files["paper_author_affiliation"]["path"]
-    affiliations_path = files["affiliations"]["path"]
-    hit_papers0_path = files["hit_papers_0"]["path"]
-    hit_papers1_path = files["hit_papers_1"]["path"]
-    fields_path = files["fields"]["path"]
-    papers_path = files["papers"]["path"]
 
     if context.resources.author_details_unnest_resource is None:
         raise ValueError(
@@ -414,8 +1271,6 @@ def run(context: PipelineContext) -> StepResult:
     )
     openalex_paper_title_log_hash = context.resources.openalex_paper_title_log_resource.hash
     author_id_col = SSNAD_AUTHORID_COL
-    authors_author_id_col = normalize_parquet_column_name(SSNAD_RAW_AUTHORID_COL, "ssnau")
-    author_id_raw = SSNAD_RAW_AUTHORID_COL
     ssn_rule_version = context.config.match_rule_version.ssn_name
     ssn_hit_rule_version = context.config.match_rule_version.ssn_hit
     ssn_match_rule = KTP_SSN_MATCH_RULE_V2 if ssn_rule_version == 2 else KTP_SSN_MATCH_RULE_V1
@@ -425,16 +1280,12 @@ def run(context: PipelineContext) -> StepResult:
         rule_version=ssn_rule_version,
     )
 
-    def scalar_int(sql: str) -> int:
-        row = conn.execute(sql).fetchone()
-        if row is None or row[0] is None:
-            return 0
-        return int(row[0])
+    resources = context.resources
 
     def materialize_openalex_work_titles(
-            title_table: str,
-            resources: PipelineResources
-        ) -> None:
+        title_table: str,
+        papers_table: str,
+    ) -> None:
         needed_table = "openalex_work_title_needed_paperids"
         title_parquet_sql = duckdb_string_literal(str(openalex_paper_title_parquet_path))
         parquet_metadata_log_hash = openalex_paper_title_read_model_log_sha256(
@@ -474,7 +1325,7 @@ def run(context: PipelineContext) -> StepResult:
             )}
             """
         )
-        needed_count = scalar_int(f"SELECT COUNT(*) FROM {needed_table}")
+        needed_count = _scalar_int(conn, f"SELECT COUNT(*) FROM {needed_table}")
         missing_rows = conn.execute(
             f"""
             SELECT n.paperid
@@ -747,90 +1598,7 @@ def run(context: PipelineContext) -> StepResult:
         f"{parquet_author_match_authors:,} author IDs.",
     )
 
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create author->paper table")
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: author->paper expansion joins matched author rows to "
-        "authors_paper parquet and can grow substantially.",
-    )
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_PAPERS_TABLE} AS
-        SELECT
-            m.name_key AS name_key,
-            m."{author_id_col}" AS authorid,
-            pap.paperid AS paperid
-        FROM {PARQUET_AUTHOR_MATCH_TABLE} m
-        JOIN read_parquet('{authors_paper_path}') pap
-          ON pap.authorid = m."{author_id_col}"
-        """
-    )
-    author_papers_stats_row = conn.execute(
-        f"""
-        SELECT
-            COUNT(*) AS row_count,
-            COUNT(DISTINCT name_key || '|' || CAST(authorid AS VARCHAR)) AS pair_count,
-            COUNT(DISTINCT paperid) AS paper_count
-        FROM {PARQUET_AUTHOR_PAPERS_TABLE}
-        """
-    ).fetchone()
-    author_papers_rows = int(author_papers_stats_row[0]) if author_papers_stats_row else 0
-    author_papers_pair_count = int(author_papers_stats_row[1]) if author_papers_stats_row else 0
-    author_papers_distinct_papers = (
-        int(author_papers_stats_row[2]) if author_papers_stats_row else 0
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Author->paper rows: "
-        f"{author_papers_rows:,} rows, "
-        f"{author_papers_pair_count:,} name/author pairs, "
-        f"{author_papers_distinct_papers:,} distinct papers.",
-    )
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF, "Create hits union table")
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY step ahead: materializing hit tables union from 2 parquet files "
-        f"filtered to author->paper distinct papers ({author_papers_distinct_papers:,}) "
-        "for reuse in multiple downstream queries.",
-    )
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE {PARQUET_ALL_HITS_TABLE} AS
-        WITH needed_papers AS (
-            SELECT DISTINCT paperid
-            FROM {PARQUET_AUTHOR_PAPERS_TABLE}
-        )
-        SELECT h.paperid, h.fieldid, h."Hit_1pct" AS hit_1pct, 'level0' AS level
-        FROM read_parquet('{hit_papers0_path}') h
-        JOIN needed_papers p
-          ON p.paperid = h.paperid
-        UNION ALL
-        SELECT h.paperid, h.fieldid, h."Hit_1pct" AS hit_1pct, 'level1' AS level
-        FROM read_parquet('{hit_papers1_path}') h
-        JOIN needed_papers p
-          ON p.paperid = h.paperid
-        """
-    )
-    all_hits_stats_row = conn.execute(
-        f"""
-        SELECT
-            COUNT(*) AS row_count,
-            COUNT(DISTINCT paperid) AS paper_count,
-            COUNT(DISTINCT fieldid) AS field_count
-        FROM {PARQUET_ALL_HITS_TABLE}
-        """
-    ).fetchone()
-    all_hits_rows = int(all_hits_stats_row[0]) if all_hits_stats_row else 0
-    all_hits_distinct_papers = int(all_hits_stats_row[1]) if all_hits_stats_row else 0
-    all_hits_distinct_fields = int(all_hits_stats_row[2]) if all_hits_stats_row else 0
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "Hits union materialized: "
-        f"{all_hits_rows:,} rows, "
-        f"{all_hits_distinct_papers:,} papers, "
-        f"{all_hits_distinct_fields:,} fields.",
-    )
+    author_papers_rows, all_hits_rows = materialize_ssn_papers(conn, context.config, log_tag)
 
     log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF, "Aggregate author-level hit stats")
     log_tag(
@@ -1058,726 +1826,10 @@ def run(context: PipelineContext) -> StepResult:
             f"max selected rows for one name key={max_selected_rows_per_name_key:,}.",
         )
 
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER,
-        "Create distinct hit-selected author-id filter view",
-    )
-    conn.execute(ssn_hit_selected_author_ids_view_sql(author_id_col=author_id_col))
-    nonzero_hit_author_ids_count = scalar_int(
-        f'SELECT COUNT(*) FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW}'
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_VIEW_FILTER,
-        f"Distinct hit-selected author IDs: {nonzero_hit_author_ids_count:,}.",
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "Create full author aggregate payload table (nonzero-hit subset only)",
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY step ahead: list-heavy author aggregation (paper lists + field IDs) "
-        "restricted to hit-selected author matches after pruning.",
-    )
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_AGG_TABLE} AS
-        SELECT
-            ap.name_key AS name_key,
-            ap.authorid AS authorid,
-            {ssn_sum_hit_1pct_sql("h.hit_1pct")} AS "{KTP_SSN_SUM_HIT_1PCT_COL}",
-            LIST(ap.paperid) FILTER (WHERE h.level = 'level0') AS "{SSN_PAPERIDS_LEVEL0_COL}",
-            LIST(ap.paperid) FILTER (WHERE h.level = 'level1') AS "{SSN_PAPERIDS_LEVEL1_COL}",
-            LIST(DISTINCT h.fieldid) AS "{SSN_FIELD_IDS_LIST_COL}"
-        FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
-        LEFT JOIN {PARQUET_ALL_HITS_TABLE} h
-          ON ap.paperid = h.paperid
-        WHERE EXISTS (
-            SELECT 1
-            FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-            WHERE m.name_key = ap.name_key
-              AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
-        )
-        GROUP BY ap.name_key, ap.authorid
-        """
-    )
-    parquet_author_agg_payload_rows = scalar_int(f"SELECT COUNT(*) FROM {PARQUET_AUTHOR_AGG_TABLE}")
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "Author aggregate payload rows (hit-selected subset): "
-        f"{parquet_author_agg_payload_rows:,}.",
-    )
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched author_details table")
-    author_table = f"ssn_{safe_identifier(Path(author_details_path).stem)}"
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: filtering author_details parquet by distinct hit-selected "
-        f"author IDs ({nonzero_hit_author_ids_count:,}).",
-    )
-    _create_parquet_table(
-        conn,
-        table_name=author_table,
-        path=author_details_path,
-        prefix="ssnad",
-        filename_col=KTP_SSNAD_FILENAME_COL,
-        join_sql=(
-            "JOIN "
-            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
-            f"ON parq.{author_id_raw} = ids.\"{author_id_col}\""
-        ),
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Matched author_details rows: "
-        f"{scalar_int(f'SELECT COUNT(*) FROM {author_table}'):,}."
-    )
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched authors table")
-    authors_table = f"ssn_{safe_identifier(Path(authors_path).stem)}"
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: filtering authors parquet by distinct hit-selected "
-        f"author IDs ({nonzero_hit_author_ids_count:,}).",
-    )
-    _create_parquet_table(
-        conn,
-        table_name=authors_table,
-        path=authors_path,
-        prefix="ssnau",
-        filename_col=KTP_SSNAU_FILENAME_COL,
-        join_sql=(
-            "JOIN "
-            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
-            f"ON parq.{author_id_raw} = ids.\"{author_id_col}\""
-        ),
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Matched authors rows: "
-        f"{scalar_int(f'SELECT COUNT(*) FROM {authors_table}'):,}."
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Create matched paper-author-affiliation table",
-    )
-    paper_author_affiliation_table = (
-        f"ssn_{safe_identifier(Path(paper_author_affiliation_path).stem)}"
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: filtering paper_author_affiliation parquet by distinct "
-        f"hit-selected author IDs ({nonzero_hit_author_ids_count:,}); "
-        "this can still be very large.",
-    )
-    _create_parquet_table(
-        conn,
-        table_name=paper_author_affiliation_table,
-        path=paper_author_affiliation_path,
-        prefix="ssnpaa",
-        filename_col=KTP_SSNPAA_FILENAME_COL,
-        join_sql=(
-            "JOIN "
-            f"{PARQUET_AUTHOR_MATCH_HIT_SELECTED_AUTHOR_IDS_VIEW} ids "
-            f"ON parq.{SSNAD_RAW_AUTHORID_COL} = ids.\"{author_id_col}\""
-        ),
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Matched paper-author-affiliation rows: "
-        f"{scalar_int(f'SELECT COUNT(*) FROM {paper_author_affiliation_table}'):,}."
-    )
-
-    ssnpaa_institution_id_col = normalize_parquet_column_name("institutionid", "ssnpaa")
-    ssnpaa_paper_id_col = normalize_parquet_column_name("paperid", "ssnpaa")
-    ssnpaa_author_id_col = normalize_parquet_column_name(SSNAD_RAW_AUTHORID_COL, "ssnpaa")
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched affiliations table")
-    affiliations_table = f"ssn_{safe_identifier(Path(affiliations_path).stem)}"
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: filtering affiliations parquet to institutions "
-        "referenced by matched paper-author-affiliation rows.",
-    )
-    _create_parquet_table(
-        conn,
-        table_name=affiliations_table,
-        path=affiliations_path,
-        prefix="ssnaf",
-        filename_col=KTP_SSNAF_FILENAME_COL,
-        join_sql=(
-            "JOIN ("
-            f"SELECT DISTINCT CAST(\"{ssnpaa_institution_id_col}\" AS VARCHAR) AS institution_id "
-            f"FROM {paper_author_affiliation_table} "
-            f"WHERE \"{ssnpaa_institution_id_col}\" IS NOT NULL "
-            f"AND trim(CAST(\"{ssnpaa_institution_id_col}\" AS VARCHAR)) <> ''"
-            ") ids ON CAST(parq.institution_id AS VARCHAR) = ids.institution_id"
-        ),
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Matched affiliations rows: "
-        f"{scalar_int(f'SELECT COUNT(*) FROM {affiliations_table}'):,}."
-    )
-
-    ssnaf_institution_id_col = normalize_parquet_column_name("institution_id", "ssnaf")
-    ssnaf_display_name_col = SSNAF_DISPLAY_NAME_COL
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET, "Create matched papers table")
-    papers_columns = parquet_columns(conn, papers_path)
-    papers_raw_paperid_col = _raw_column_for_normalized(
-        papers_columns,
-        prefix="ssnp",
-        normalized_col=SSNP_PAPERID_COL,
-    )
-    _raw_column_for_normalized(
-        papers_columns,
-        prefix="ssnp",
-        normalized_col=SSNP_DATE_COL,
-    )
-    papers_table = f"ssn_{safe_identifier(Path(papers_path).stem)}"
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "HEAVY step ahead: filtering papers parquet to papers referenced by "
-        "hit-selected author rows.",
-    )
-    _create_parquet_table(
-        conn,
-        table_name=papers_table,
-        path=papers_path,
-        prefix="ssnp",
-        filename_col=KTP_SSNP_FILENAME_COL,
-        join_sql=(
-            "JOIN ("
-            "SELECT DISTINCT CAST(ap.paperid AS VARCHAR) AS paperid "
-            f"FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap "
-            "WHERE ap.paperid IS NOT NULL "
-            "AND EXISTS ("
-            "SELECT 1 "
-            f"FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m "
-            "WHERE m.name_key = ap.name_key "
-            f"AND CAST(m.\"{author_id_col}\" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)"
-            ")"
-            f") ids ON CAST(parq.{duckdb_quote_identifier(papers_raw_paperid_col)} AS VARCHAR) "
-            "= ids.paperid"
-        ),
-    )
-    papers_stats_row = conn.execute(
-        f"""
-        SELECT
-            COUNT(*) AS row_count,
-            COUNT(DISTINCT "{SSNP_PAPERID_COL}") AS paper_count,
-            COUNT(*) FILTER (
-                WHERE TRY_CAST("{SSNP_DATE_COL}" AS DATE) IS NOT NULL
-            ) AS dated_rows
-        FROM {papers_table}
-        """
-    ).fetchone()
-    papers_rows = int(papers_stats_row[0]) if papers_stats_row else 0
-    papers_distinct = int(papers_stats_row[1]) if papers_stats_row else 0
-    papers_dated_rows = int(papers_stats_row[2]) if papers_stats_row else 0
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_PARQUET,
-        "Matched papers rows: "
-        f"{papers_rows:,} rows, {papers_distinct:,} distinct papers, "
-        f"{papers_dated_rows:,} dated rows.",
-    )
-
-    parquet_filenames = [
-        parquet_filename(author_details_path),
-        parquet_filename(authors_path),
-        parquet_filename(authors_paper_path),
-        parquet_filename(paper_author_affiliation_path),
-        parquet_filename(affiliations_path),
-        parquet_filename(hit_papers0_path),
-        parquet_filename(hit_papers1_path),
-        parquet_filename(fields_path),
-        parquet_filename(papers_path),
-    ]
-    parquet_filename_payload = json.dumps(parquet_filenames)
-    authors_paper_filename = parquet_filename(authors_paper_path)
-    hit_papers0_filename = parquet_filename(hit_papers0_path)
-    hit_papers1_filename = parquet_filename(hit_papers1_path)
-    fields_filename = parquet_filename(fields_path)
-    papers_filename = parquet_filename(papers_path)
-    paper_author_affiliation_filename = parquet_filename(paper_author_affiliation_path)
-    affiliations_filename = parquet_filename(affiliations_path)
-    ssn_hit_metadata_select = ssn_hit_metadata_select_sql(
-        hit_rule_version=ssn_hit_rule_version,
-        table_alias="m",
-    )
-
-    log_tag(STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT, "Create author-level output table")
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        "HEAVY step ahead: joining hit-selected author matches with matched author_details, "
-        "matched authors, and author hit aggregates.",
-    )
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE {PARQUET_AUTHOR_OUTPUT_TABLE} AS
-        WITH source_draw AS (
-            SELECT
-                x."{KTP_NAMEKEY_COL}" AS "{KTP_NAMEKEY_COL}",
-                x."{DRAW_LABEL}" AS "{DRAW_LABEL}"
-            FROM (
-                SELECT
-                    nk."{KTP_NAMEKEY_COL}" AS "{KTP_NAMEKEY_COL}",
-                    s."{DRAW_LABEL}" AS "{DRAW_LABEL}",
-                    ROW_NUMBER() OVER (
-                        PARTITION BY nk."{KTP_NAMEKEY_COL}"
-                        ORDER BY
-                            CASE
-                                WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.') THEN 0
-                                WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL THEN 1
-                                WHEN s."{DRAW_LABEL}" IS NULL
-                                  OR trim(CAST(s."{DRAW_LABEL}" AS VARCHAR)) = '' THEN 3
-                                ELSE 2
-                            END,
-                            COALESCE(
-                                CASE
-                                    WHEN starts_with(CAST(s."{DRAW_LABEL}" AS VARCHAR), 'pilot.')
-                                        THEN TRY_CAST(
-                                            split_part(CAST(s."{DRAW_LABEL}" AS VARCHAR), '.', 2)
-                                            AS BIGINT
-                                        )
-                                    WHEN TRY_CAST(s."{DRAW_LABEL}" AS BIGINT) IS NOT NULL
-                                        THEN CAST(s."{DRAW_LABEL}" AS BIGINT)
-                                    ELSE NULL
-                                END,
-                                999999999
-                            )
-                    ) AS draw_rank
-                FROM {OUTERDICT_NAME_VIEW} nk
-                LEFT JOIN {SAMPLES_WITH_NAMES_VIEW} s
-                  ON lower(nk."{KTP_FIRST_NAME_COL}") = lower(s."{KTP_FIRST_NAME_COL}")
-                 AND lower(nk."{KTP_LAST_NAME_COL}") = lower(s."{KTP_LAST_NAME_COL}")
-            ) x
-            WHERE x.draw_rank = 1
-        )
-        SELECT
-            m.name_key AS "{KTP_NAMEKEY_COL}",
-            '{parquet_filename_payload}' AS "{KTP_FILENAME_COL}",
-            a."{author_id_col}" AS "{KTP_FRAGMENT_COL}",
-            'author_id' AS "{KTP_FRAGMENT_TYPE_COL}",
-            sd."{DRAW_LABEL}" AS "{DRAW_LABEL}",
-            m."{KTP_FIRST_NAME_COL}" AS "{KTP_FIRST_NAME_COL}",
-            m."{KTP_LAST_NAME_COL}" AS "{KTP_LAST_NAME_COL}",
-            m."{KTP_SSNAD_MATCH_COL}" AS "{KTP_SSNAD_MATCH_COL}"{ssn_hit_metadata_select},
-            '{authors_paper_filename}' AS "{KTP_SSNAP_FILENAME_COL}",
-            '{hit_papers0_filename}' AS "{KTP_SSNHPL0_FILENAME_COL}",
-            '{hit_papers1_filename}' AS "{KTP_SSNHPL1_FILENAME_COL}",
-            '{fields_filename}' AS "{KTP_SSNF_FILENAME_COL}",
-            '{papers_filename}' AS "{KTP_SSNP_FILENAME_COL}",
-            '{paper_author_affiliation_filename}' AS "{KTP_SSNPAA_FILENAME_COL}",
-            '{affiliations_filename}' AS "{KTP_SSNAF_FILENAME_COL}",
-            a.*,
-            au.*,
-            CAST(agg."{SSN_PAPERIDS_LEVEL0_COL}" AS VARCHAR) AS "{SSN_PAPERIDS_LEVEL0_COL}",
-            CAST(agg."{SSN_PAPERIDS_LEVEL1_COL}" AS VARCHAR) AS "{SSN_PAPERIDS_LEVEL1_COL}",
-            CAST(agg."{SSN_FIELD_IDS_LIST_COL}" AS VARCHAR) AS "{SSN_FIELD_IDS_LIST_COL}",
-            agg."{KTP_SSN_SUM_HIT_1PCT_COL}"
-        FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-        LEFT JOIN source_draw sd
-          ON sd."{KTP_NAMEKEY_COL}" = m.name_key
-        JOIN {author_table} a
-          ON a."{author_id_col}" = m."{author_id_col}"
-        JOIN {authors_table} au
-          ON au."{authors_author_id_col}" = m."{author_id_col}"
-        LEFT JOIN {PARQUET_AUTHOR_AGG_TABLE} agg
-          ON agg.authorid = m."{author_id_col}"
-         AND agg.name_key = m.name_key
-        """
-    )
-    parquet_author_output_rows = scalar_int(f"SELECT COUNT(*) FROM {PARQUET_AUTHOR_OUTPUT_TABLE}")
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        f"Author-level output rows: {parquet_author_output_rows:,}.",
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY diagnostic ahead: estimate top-paper reduction by scanning author->paper "
-        "rows filtered to hit-selected matches.",
-    )
-    paper_reduction_row = conn.execute(
-        f"""
-        WITH paper_counts AS (
-            SELECT
-                name_key,
-                authorid,
-                COUNT(*) AS paper_count
-            FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
-            WHERE EXISTS (
-                SELECT 1
-                FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-                WHERE m.name_key = ap.name_key
-                  AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
-            )
-            GROUP BY name_key, authorid
-        )
-        SELECT
-            COALESCE(SUM(paper_count), 0) AS total_papers,
-            COALESCE(SUM(LEAST(paper_count, {TOP_K_WORKS})), 0) AS kept_papers
-        FROM paper_counts
-        """
-    ).fetchone()
-    total_papers = int(paper_reduction_row[0]) if paper_reduction_row else 0
-    kept_papers = int(paper_reduction_row[1]) if paper_reduction_row else 0
-    removed_papers = max(total_papers - kept_papers, 0)
-    log(
-        f"Top-{TOP_K_WORKS} paper reduction: kept {kept_papers} of {total_papers}, "
-        f"removed {removed_papers}."
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY diagnostic ahead: estimate oldest-paper reduction by joining "
-        "hit-selected author->paper rows to dated papers metadata.",
-    )
-    oldest_paper_reduction_row = conn.execute(
-        f"""
-        WITH dated_paper_counts AS (
-            SELECT
-                ap.name_key AS name_key,
-                ap.authorid AS authorid,
-                COUNT(DISTINCT CAST(ap.paperid AS VARCHAR)) AS paper_count
-            FROM {PARQUET_AUTHOR_PAPERS_TABLE} ap
-            JOIN {papers_table} p
-              ON CAST(p."{SSNP_PAPERID_COL}" AS VARCHAR) = CAST(ap.paperid AS VARCHAR)
-            WHERE ap.paperid IS NOT NULL
-              AND TRY_CAST(p."{SSNP_DATE_COL}" AS DATE) IS NOT NULL
-              AND EXISTS (
-                  SELECT 1
-                  FROM {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-                  WHERE m.name_key = ap.name_key
-                    AND CAST(m."{author_id_col}" AS VARCHAR) = CAST(ap.authorid AS VARCHAR)
-              )
-            GROUP BY ap.name_key, ap.authorid
-        )
-        SELECT
-            COALESCE(SUM(paper_count), 0) AS dated_papers,
-            COALESCE(SUM(LEAST(paper_count, {TOP_K_WORKS})), 0) AS kept_papers
-        FROM dated_paper_counts
-        """
-    ).fetchone()
-    oldest_total_papers = (
-        int(oldest_paper_reduction_row[0]) if oldest_paper_reduction_row else 0
-    )
-    oldest_kept_papers = (
-        int(oldest_paper_reduction_row[1]) if oldest_paper_reduction_row else 0
-    )
-    oldest_removed_papers = max(oldest_total_papers - oldest_kept_papers, 0)
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        f"Top-{TOP_K_WORKS} oldest-paper reduction: "
-        f"kept {oldest_kept_papers} of {oldest_total_papers} dated papers, "
-        f"removed {oldest_removed_papers}.",
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY diagnostic ahead: estimate top-institution reduction from matched "
-        "paper-author-affiliation rows.",
-    )
-    institution_reduction_row = conn.execute(
-        f"""
-        WITH institution_counts AS (
-            SELECT
-                m.name_key AS name_key,
-                m."{author_id_col}" AS authorid,
-                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR) AS institution_id,
-                COUNT(DISTINCT paa."{ssnpaa_paper_id_col}") AS paper_count
-            FROM {paper_author_affiliation_table} paa
-            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-              ON CAST(paa."{ssnpaa_author_id_col}" AS VARCHAR)
-                = CAST(m."{author_id_col}" AS VARCHAR)
-            WHERE paa."{ssnpaa_institution_id_col}" IS NOT NULL
-              AND trim(CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)) <> ''
-            GROUP BY
-                m.name_key,
-                m."{author_id_col}",
-                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
-        ),
-        grouped AS (
-            SELECT
-                name_key,
-                authorid,
-                COUNT(*) AS institution_count
-            FROM institution_counts
-            GROUP BY name_key, authorid
-        )
-        SELECT
-            COALESCE(SUM(institution_count), 0) AS total_institutions,
-            COALESCE(SUM(LEAST(institution_count, {TOP_K_INSTITUTIONS})), 0)
-                AS kept_institutions
-        FROM grouped
-        """
-    ).fetchone()
-    total_institutions = int(institution_reduction_row[0]) if institution_reduction_row else 0
-    kept_institutions = int(institution_reduction_row[1]) if institution_reduction_row else 0
-    removed_institutions = max(total_institutions - kept_institutions, 0)
-    log(
-        f"Top-{TOP_K_INSTITUTIONS} institution reduction: "
-        f"kept {kept_institutions} of {total_institutions}, "
-        f"removed {removed_institutions}."
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "HEAVY diagnostic ahead: expand field-id lists and join fields parquet to "
-        "measure display-name coverage.",
-    )
-    fields_match_row = conn.execute(
-        f"""
-        WITH field_lookup AS (
-            SELECT
-                CAST(fieldid AS VARCHAR) AS field_id,
-                CAST(display_name AS VARCHAR) AS field_display_name
-            FROM read_parquet('{fields_path}')
-        ),
-        expanded_ids AS (
-            SELECT CAST(fid.field_id AS VARCHAR) AS field_id
-            FROM {PARQUET_AUTHOR_AGG_TABLE} a
-            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-              ON a.name_key = m.name_key
-             AND CAST(a.authorid AS VARCHAR) = CAST(m."{author_id_col}" AS VARCHAR)
-            LEFT JOIN LATERAL UNNEST(a."{SSN_FIELD_IDS_LIST_COL}") AS fid(field_id) ON TRUE
-        )
-        SELECT
-            COUNT(*) FILTER (WHERE e.field_id IS NOT NULL) AS total_field_ids,
-            COUNT(*) FILTER (
-                WHERE e.field_id IS NOT NULL
-                  AND fl.field_display_name IS NOT NULL
-            ) AS matched_field_ids
-        FROM expanded_ids e
-        LEFT JOIN field_lookup fl
-          ON e.field_id = fl.field_id
-        """
-    ).fetchone()
-    total_field_ids = int(fields_match_row[0]) if fields_match_row else 0
-    matched_field_ids = int(fields_match_row[1]) if fields_match_row else 0
-    unmatched_field_ids = max(total_field_ids - matched_field_ids, 0)
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_EFF,
-        "Fields display-name mapping: "
-        f"matched {matched_field_ids}/{total_field_ids} IDs "
-        f"(unmatched: {unmatched_field_ids}).",
-    )
-
-    openalex_work_title_table = "openalex_work_titles"
-    materialize_openalex_work_titles(
-        openalex_work_title_table,
-        context.resources,
-    )
-
-    top_oldest_papers_ctes = _top_oldest_papers_ctes_sql(
-        author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
-        selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
-        papers_table=papers_table,
-        title_table=openalex_work_title_table,
-        author_id_col=author_id_col,
-        paperid_col=SSNP_PAPERID_COL,
-        date_col=SSNP_DATE_COL,
-        top_k_works=TOP_K_WORKS,
-    )
-    top_papers_hit_ctes = _top_papers_hit_ctes_sql(
-        author_papers_table=PARQUET_AUTHOR_PAPERS_TABLE,
-        all_hits_table=PARQUET_ALL_HITS_TABLE,
-        selected_author_view=PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW,
-        title_table=openalex_work_title_table,
-        author_id_col=author_id_col,
-        top_k_works=TOP_K_WORKS,
-    )
-
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        f"Create parquet enriched table (top-{TOP_K_WORKS} hit papers, "
-        f"top-{TOP_K_WORKS} oldest papers, "
-        f"top-{TOP_K_INSTITUTIONS} institutions, concept display names, selected hits)"
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        "HEAVY step ahead: builds final parquet innerdict rows with paper ranking, "
-        "institution ranking, concept display mapping, and draw ordering.",
-    )
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE {PARQUET_LEGACY_ROWS_INNERDICT_TABLE} AS
-        WITH {top_papers_hit_ctes},
-        {top_oldest_papers_ctes},
-        affiliation_counts AS (
-            SELECT
-                m.name_key AS name_key,
-                m."{author_id_col}" AS authorid,
-                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR) AS institution_id,
-                COUNT(DISTINCT paa."{ssnpaa_paper_id_col}") AS paper_count,
-                MAX(af."{ssnaf_display_name_col}") AS institution_display_name
-            FROM {paper_author_affiliation_table} paa
-            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-              ON CAST(paa."{ssnpaa_author_id_col}" AS VARCHAR)
-                = CAST(m."{author_id_col}" AS VARCHAR)
-            LEFT JOIN {affiliations_table} af
-              ON CAST(af."{ssnaf_institution_id_col}" AS VARCHAR)
-                = CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
-            WHERE paa."{ssnpaa_institution_id_col}" IS NOT NULL
-              AND trim(CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)) <> ''
-            GROUP BY
-                m.name_key,
-                m."{author_id_col}",
-                CAST(paa."{ssnpaa_institution_id_col}" AS VARCHAR)
-        ),
-        affiliation_ranked AS (
-            SELECT
-                ac.name_key AS name_key,
-                ac.authorid AS authorid,
-                ac.institution_id AS institution_id,
-                ac.paper_count AS paper_count,
-                ac.institution_display_name AS institution_display_name,
-                ROW_NUMBER() OVER (
-                    PARTITION BY ac.name_key, ac.authorid
-                    ORDER BY ac.paper_count DESC, ac.institution_id
-                ) AS rn
-            FROM affiliation_counts ac
-        ),
-        top_institutions AS (
-            SELECT
-                ar.name_key AS name_key,
-                ar.authorid AS authorid,
-                CAST(
-                    LIST(
-                        json_object(
-                            '{SSNPAA_INSTITUTION_ID_COL}',
-                            'https://openalex.org/' || CAST(ar.institution_id AS VARCHAR),
-                            '{SSNAF_DISPLAY_NAME_COL}',
-                            COALESCE(
-                                ar.institution_display_name,
-                                CAST(ar.institution_id AS VARCHAR)
-                            ),
-                            '{KTP_SSN_COUNT_PAPERID_COL}',
-                            ar.paper_count
-                        )
-                        ORDER BY ar.paper_count DESC, ar.institution_id
-                    )
-                        FILTER (WHERE ar.rn <= {TOP_K_INSTITUTIONS})
-                    AS VARCHAR
-                ) AS "{KTP_SSN_TOP_INSTITUTIONS_COL}"
-            FROM affiliation_ranked ar
-            GROUP BY ar.name_key, ar.authorid
-        ),
-        field_lookup AS (
-            SELECT
-                CAST(f.fieldid AS VARCHAR) AS field_id,
-                CAST(f.display_name AS VARCHAR) AS field_display_name
-            FROM read_parquet('{fields_path}') f
-        ),
-        concept_display AS (
-            SELECT
-                a.name_key AS name_key,
-                a.authorid AS authorid,
-                CAST(
-                    LIST(
-                        DISTINCT COALESCE(
-                            fl.field_display_name,
-                            CAST(fid.field_id AS VARCHAR)
-                        )
-                        ORDER BY COALESCE(
-                            fl.field_display_name,
-                            CAST(fid.field_id AS VARCHAR)
-                        )
-                    )
-                    AS VARCHAR
-                ) AS "{KTP_SSN_FIELD_DISPLAY_NAMES_LIST_COL}"
-            FROM {PARQUET_AUTHOR_AGG_TABLE} a
-            JOIN {PARQUET_AUTHOR_MATCH_HIT_SELECTED_VIEW} m
-              ON a.name_key = m.name_key
-             AND CAST(a.authorid AS VARCHAR) = CAST(m."{author_id_col}" AS VARCHAR)
-            LEFT JOIN LATERAL UNNEST(a."{SSN_FIELD_IDS_LIST_COL}") AS fid(field_id) ON TRUE
-            LEFT JOIN field_lookup fl
-              ON CAST(fid.field_id AS VARCHAR) = fl.field_id
-            GROUP BY a.name_key, a.authorid
-        ),
-        enriched AS (
-            SELECT
-                v."{KTP_NAMEKEY_COL}",
-                v."{KTP_FILENAME_COL}",
-                v."{KTP_FRAGMENT_COL}",
-                v."{KTP_FRAGMENT_TYPE_COL}",
-                v."{DRAW_LABEL}",
-                v."{KTP_FIRST_NAME_COL}",
-                v."{KTP_LAST_NAME_COL}",
-                v."{KTP_SSNAD_MATCH_COL}",
-                v.* EXCLUDE (
-                    "{KTP_NAMEKEY_COL}",
-                    "{KTP_FILENAME_COL}",
-                    "{KTP_FRAGMENT_COL}",
-                    "{KTP_FRAGMENT_TYPE_COL}",
-                    "{DRAW_LABEL}",
-                    "{KTP_FIRST_NAME_COL}",
-                    "{KTP_LAST_NAME_COL}",
-                    "{KTP_SSNAD_MATCH_COL}",
-                    "{author_id_col}",
-                    "{authors_author_id_col}",
-                    "{SSN_FIELD_IDS_LIST_COL}",
-                    "{SSN_PAPERIDS_LEVEL0_COL}",
-                    "{SSN_PAPERIDS_LEVEL1_COL}"
-                ),
-                tp."{KTP_SSN_TOP_PAPERS_HIT_1PCT_COL}",
-                top_old."{KTP_SSN_TOP_OLDEST_PAPERS_COL}",
-                ti."{KTP_SSN_TOP_INSTITUTIONS_COL}",
-                cd."{KTP_SSN_FIELD_DISPLAY_NAMES_LIST_COL}"
-            FROM {PARQUET_AUTHOR_OUTPUT_TABLE} v
-            LEFT JOIN top_papers tp
-              ON tp.name_key = v."{KTP_NAMEKEY_COL}"
-             AND CAST(tp.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
-            LEFT JOIN top_oldest_papers top_old
-              ON top_old.name_key = v."{KTP_NAMEKEY_COL}"
-             AND CAST(top_old.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
-            LEFT JOIN top_institutions ti
-              ON ti.name_key = v."{KTP_NAMEKEY_COL}"
-             AND CAST(ti.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
-            LEFT JOIN concept_display cd
-              ON cd.name_key = v."{KTP_NAMEKEY_COL}"
-             AND CAST(cd.authorid AS VARCHAR) = CAST(v."{author_id_col}" AS VARCHAR)
-            WHERE v."{KTP_SSN_SUM_HIT_1PCT_COL}" IS NULL OR v."{KTP_SSN_SUM_HIT_1PCT_COL}" <> 0
-        ),
-        base AS (
-            SELECT *
-            FROM enriched
-        ),
-        {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
-        SELECT * EXCLUDE (
-            row_draw_group, row_draw_num, source_draw_group, source_draw_num
-        )
-        FROM ranked
-        ORDER BY
-            {draw_sort_order_by_sql(
-                source_key_col=KTP_NAMEKEY_COL,
-                filename_col=KTP_FILENAME_COL,
-                fragment_col=KTP_FRAGMENT_COL,
-            )}
-        """
-    )
-    parquet_innerdict_keys, parquet_innerdict_records = (
-        materialize_innerdicts_from_rows_table(
-            conn,
-            source_relation=INNERDICT_SOURCE_RELATIONS[PARQUET_INNERDICT_TABLE],
-            table_name=PARQUET_INNERDICT_TABLE,
-        )
+    parquet_innerdict_keys, parquet_innerdict_records = materialize_selected_ssn(
+        conn, context.config, log, log_tag, materialize_openalex_work_titles,
     )
     parquet_innerdict_rows = parquet_innerdict_records
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        f"Parquet enriched rows: {parquet_innerdict_rows:,}.",
-    )
-    log_tag(
-        STEP_MATCH_PARQUET_LOG_TAG_TABLE_INNERDICT,
-        "Parquet JSONL innerdict store: "
-        f"{parquet_innerdict_keys:,} source keys / "
-        f"{parquet_innerdict_records:,} records.",
-    )
 
     log_tag(
         STEP_MATCH_PARQUET_LOG_TAG_OUTERDICT,
