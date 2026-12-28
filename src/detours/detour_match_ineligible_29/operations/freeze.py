@@ -35,12 +35,19 @@ from src.helpers.vars import (
     DRAW_LABEL,
     KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
+    KTP_HCR_FILENAME_COL,
+    KTP_HCR_ROW_NUMBER_COL,
     KTP_LAST_NAME_COL,
     OPENALEX_PAPER_TITLE_LOG_KEY,
     OPENALEX_PAPER_TITLE_PARQUET_KEY,
     OPENALEX_TITLE_COL,
     SSNAD_AUTHORID_COL,
     SSNP_PAPERID_COL,
+)
+from src.steps.step_07_match_xlsx import (
+    xlsx_hcr_suffixes_sql,
+    xlsx_innerdict_fields_sql,
+    xlsx_population_sql,
 )
 from src.steps.step_09_match_parquet import (
     materialize_openalex_work_titles,
@@ -170,6 +177,37 @@ def _ssn_innerdicts_by_author_id(author_ids: list[str]) -> dict[str, InnerDict]:
     return {row.data[KTP_FRAGMENT_COL]: row for row in rows}
 
 
+def _xlsx_innerdicts_by_source_key(
+    conn: duckdb.DuckDBPyConnection, keys: list[MaskSourceKey], columns: list[str],
+) -> dict[MaskSourceKey, InnerDict]:
+    hcr_payload_suffix, hcr_projection_suffix = xlsx_hcr_suffixes_sql(columns)
+    population_sql = xlsx_population_sql(hcr_payload_suffix, pop_names_fields="")
+    fields_sql = xlsx_innerdict_fields_sql(
+        hcr_projection_suffix, draw_sql="NULL::VARCHAR", match_payload_sql="NULL::JSON",
+    )
+    # Side-by-side unnest preserves each workbook/row pair.
+    cursor = conn.execute(f"""
+        SELECT {fields_sql}
+        FROM ({population_sql}) p
+        JOIN (SELECT unnest(?) AS workbook, unnest(?) AS excel_row) wanted
+          ON p."{KTP_HCR_FILENAME_COL}" = wanted.workbook
+         AND p."{KTP_HCR_ROW_NUMBER_COL}" = wanted.excel_row
+        WHERE p.resource_fragment_type = ?
+    """, [
+        [file for file, _, _ in keys],
+        [row for _, _, row in keys],
+        FragmentType.EXCEL_ROW.value,
+    ])
+    names = [column[0] for column in cursor.description]
+    rows = [
+        InnerDict.from_mapping(dict(zip(names, row, strict=True)), XlsxMatchProcedure())
+        for row in cursor.fetchall()
+    ]
+    require(Counter(map(source_key, rows)) == Counter(keys),
+            f"Missing or ambiguous XLSX records: {keys}")
+    return {source_key(row): row for row in rows}
+
+
 def _sample_rows(
     card: AiAugmentSingularOuterDict, keys: list[MaskSourceKey],
 ) -> dict[MaskSourceKey, InnerDict]:
@@ -187,37 +225,61 @@ def _resolve(
     targets: Mapping[str, AiAugmentSingularOuterDict],
     keys: Mapping[str, list[MaskSourceKey]],
     db_path: Path,
+    conn: duckdb.DuckDBPyConnection,
 ) -> list[AiAugmentSingularOuterDict]:
     require(keys.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
     found = {k: _sample_rows(targets[k], rows) for k, rows in keys.items()}
     missing = [(k, key) for k, rows in keys.items() for key in rows if key not in found[k]]
     if missing:
-        print("NameKey–SourceKey pairs not resolved against", db_path)
-        filename = ssn_filename(targets.values())
-        author_ids = []
+        print("NameKey–SourceKey pairs not resolved against sampled cards in", db_path)
+        xlsx_pairs = []
+        ssn_pairs = []
         for k, key in missing:
             print(k, key)
-            file, kind, author = key
-            if (file == filename and kind == FragmentType.AUTHOR_ID.value
-                    and isinstance(author, str) and AUTHOR_ID_PATTERN.fullmatch(author)):
-                author_ids.append(author)
-        require(len(author_ids) == len(missing),
-                "Only SSN author_id SourceKeys from the sampled Parquets can be retrieved")
-        if input(
-            "Attempt resolution against the original SSN v2 Parquets using "
-            "_ssn_innerdicts_by_author_id()? [y/N] "
-        ).strip().lower() != "y":
-            raise SystemExit("Cancelled before Parquet retrieval")
-        retrieved = _ssn_innerdicts_by_author_id(list(dict.fromkeys(author_ids)))
-        for (k, key), author in zip(missing, author_ids, strict=True):
-            card = targets[k]
-            row = retrieved[author]
-            found[k][key] = row.model_copy(update={"data": row.data | {
-                KTP_FIRST_NAME_COL: card.namekey.first_name,
-                KTP_LAST_NAME_COL: card.namekey.last_name,
-                DRAW_LABEL: card.draw_number,
-            }})
-        print(f"Retrieved {len(retrieved)} SSN InnerDicts for {len(missing)} missing pairs")
+            _, kind, value = key
+            if kind == FragmentType.EXCEL_ROW.value and isinstance(value, int):
+                xlsx_pairs.append((k, key))
+            elif kind == FragmentType.AUTHOR_ID.value:
+                ssn_pairs.append((k, key))
+        require(len(xlsx_pairs) + len(ssn_pairs) == len(missing),
+                "Only XLSX excel_row and SSN author_id SourceKeys can be retrieved")
+        sources = []
+        if xlsx_pairs:
+            sources.append("the sample database population using _xlsx_innerdicts_by_source_key()")
+        if ssn_pairs:
+            filename = ssn_filename(targets.values())
+            author_ids = [
+                author for _, (file, _, author) in ssn_pairs
+                if file == filename and isinstance(author, str)
+                and AUTHOR_ID_PATTERN.fullmatch(author)
+            ]
+            require(len(author_ids) == len(ssn_pairs),
+                    "Only SSN author_id SourceKeys from the sampled Parquets can be retrieved")
+            sources.append("the original SSN v2 Parquets using _ssn_innerdicts_by_author_id()")
+        answer = input(f"Attempt resolution against {' and '.join(sources)}? [y/N] ")
+        if answer.strip().lower() != "y":
+            raise SystemExit("Cancelled before retrieval")
+
+        if xlsx_pairs:
+            first_namekey, _ = xlsx_pairs[0]
+            sample = targets[first_namekey].xlsx_innerdicts[0]
+            columns = [col for col in sample.data if col.startswith("hcr.")]
+            xlsx_keys = list(dict.fromkeys(key for _, key in xlsx_pairs))
+            awards = _xlsx_innerdicts_by_source_key(conn, xlsx_keys, columns)
+            for k, key in xlsx_pairs:
+                found[k][key] = awards[key]
+            print(f"Retrieved {len(awards)} XLSX InnerDicts for {len(xlsx_pairs)} missing pairs")
+        if ssn_pairs:
+            retrieved = _ssn_innerdicts_by_author_id(list(dict.fromkeys(author_ids)))
+            for (k, key), author in zip(ssn_pairs, author_ids, strict=True):
+                card = targets[k]
+                row = retrieved[author]
+                found[k][key] = row.model_copy(update={"data": row.data | {
+                    KTP_FIRST_NAME_COL: card.namekey.first_name,
+                    KTP_LAST_NAME_COL: card.namekey.last_name,
+                    DRAW_LABEL: card.draw_number,
+                }})
+            print(f"Retrieved {len(retrieved)} SSN InnerDicts for {len(ssn_pairs)} missing pairs")
 
     resolved = []
     for k, requested in keys.items():
@@ -257,7 +319,7 @@ def freeze() -> None:
     print("Verified sample database:", path)
     with source_db(path) as conn:
         targets = sample_targets(conn, config)
-    resolved = _resolve(targets, keys, path)
+        resolved = _resolve(targets, keys, path, conn)
     write(FROZEN, dumps_jsonlines(card.serialize() for card in resolved) + "\n")
     print(f"Froze {len(resolved)} researchers in {FROZEN}; SHA-256: {file_sha256(FROZEN)}")
     queue = sorted((c.draw_number for c in resolved), key=_draw_sort_key)

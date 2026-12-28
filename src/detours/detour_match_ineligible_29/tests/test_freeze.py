@@ -37,10 +37,12 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
 from src.detours.detour_ai_augment.src.control_centre.dashboard.ui import _BackendDatabaseClient
 from src.detours.detour_ai_augment.tests.control_centre.test_ui import controller, set_researchers
 from src.detours.detour_match_ineligible_29.helpers import (
+    MaskSourceKey,
     card_rows,
     mask_key,
     mask_row,
     read_json,
+    source_db,
     source_key,
 )
 from src.detours.detour_match_ineligible_29.helpers.vars import (
@@ -77,18 +79,36 @@ from src.helpers.schema import (
     PARQUET_ALL_HITS_TABLE,
     PARQUET_AUTHOR_PAPERS_TABLE,
     PARQUET_INNERDICT_TABLE,
+    POPULATION_ECON_TABLE,
+    POPULATION_NAMES_TABLE,
+    POPULATION_TABLE,
+    REGISTERED_RESOURCES_TABLE,
 )
 from src.helpers.vars import (
     DRAW_LABEL,
+    HCR_CATEGORY_COL,
+    KTP_ECONOMIES_COL,
+    KTP_ECONOMIES_INCOME_GROUP_COL,
+    KTP_ECONOMY_MATCH_COL,
     KTP_FILENAME_COL,
+    KTP_FIRST_NAME_COL,
     KTP_FRAGMENT_COL,
     KTP_FRAGMENT_TYPE_COL,
+    KTP_HCR_FILENAME_COL,
+    KTP_HCR_PRIMARY_AFFILIATIONS_COL,
+    KTP_HCR_ROW_NUMBER_COL,
+    KTP_HCR_SECONDARY_AFFILIATIONS_COL,
+    KTP_LAST_NAME_COL,
     KTP_OPENALEX_MATCH_COL,
+    KTP_POPULATION_INDEX_COL,
+    KTP_PRIORITY_COL,
+    KTP_PRIORITY_GROUP_COL,
     KTP_SSN_HIT_RULE_KEY,
     KTP_SSN_HIT_WORKS_COUNT_RAW_COL,
     KTP_SSN_SUM_HIT_1PCT_COL,
     KTP_SSN_TOP_OLDEST_PAPERS_COL,
     KTP_SSNAD_MATCH_COL,
+    KTP_XLSX_MATCH_COL,
     OPENALEX_PAPER_TITLE_LOG_KEY,
     OPENALEX_PAPER_TITLE_PARQUET_KEY,
     OPENALEX_TITLE_COL,
@@ -160,7 +180,8 @@ def test_titles_reuse_nulls_and_log_only_missing_to_private_resource(
         assert file_sha256(Path(files[key]["path"])) == files[key]["sha256"]
 
 
-def test_direct_id_batch_keeps_zero_hits(title_inputs: PipelineConfig) -> None:
+@pytest.fixture
+def ssn_parquets(title_inputs: PipelineConfig) -> list[str]:
     inputs: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "author_details": ("authorid VARCHAR, works_count BIGINT", [("A1", 1), ("A2", 1)]),
         "authors": ("authorid VARCHAR", [("A1",), ("A2",)]),
@@ -183,6 +204,10 @@ def test_direct_id_batch_keeps_zero_hits(title_inputs: PipelineConfig) -> None:
                 "path": str(path), "desc": key, "sha256": file_sha256(path),
             }
     REPL.write_text(title_inputs.model_dump_json())
+    return [f"{key}.parquet" for key in inputs]
+
+
+def test_direct_id_batch_keeps_zero_hits(ssn_parquets: list[str]) -> None:
     retrieved = _ssn_innerdicts_by_author_id(["A1", "A2"])
     for row in retrieved.values():
         assert row.data[KTP_SSNAD_MATCH_COL] is None
@@ -192,7 +217,7 @@ def test_direct_id_batch_keeps_zero_hits(title_inputs: PipelineConfig) -> None:
     assert retrieved["A1"].data[KTP_SSN_SUM_HIT_1PCT_COL] == 1
     zero = retrieved["A2"].data
     assert zero[KTP_SSN_SUM_HIT_1PCT_COL] == 0
-    assert json.loads(zero[KTP_FILENAME_COL]) == [f"{key}.parquet" for key in inputs]
+    assert json.loads(zero[KTP_FILENAME_COL]) == ssn_parquets
     assert json.loads(zero[KTP_SSN_TOP_OLDEST_PAPERS_COL])[0][OPENALEX_TITLE_COL] == "Fetched"
 
 
@@ -320,8 +345,87 @@ def test_freeze_verifies_mask_before_prompt(
     assert not FROZEN.exists()
 
 
+@pytest.fixture
+def award_source(tmp_path: Path) -> Path:
+    path = tmp_path / "sample.duckdb"
+    with duckdb.connect(path, config=RESOURCE_POOR_DUCKDB_CONFIG) as conn:
+        conn.execute(f"""
+            CREATE TABLE {POPULATION_TABLE} AS SELECT * FROM (VALUES
+                (1, 'a.xlsx', 2, 'first'), (2, 'b.xlsx', 3, 'second'),
+                (3, 'a.xlsx', 3, 'decoy'), (4, 'b.xlsx', 2, 'decoy'),
+                (5, 'a.xlsx', 4, 'duplicate'), (6, 'a.xlsx', 4, 'duplicate'),
+                (7, 'other.xlsx', 2, 'unregistered')
+            ) p("{KTP_POPULATION_INDEX_COL}", "{KTP_HCR_FILENAME_COL}",
+                "{KTP_HCR_ROW_NUMBER_COL}", "{HCR_CATEGORY_COL}");
+            CREATE TABLE {POPULATION_NAMES_TABLE} AS
+                SELECT "{KTP_POPULATION_INDEX_COL}", 'Rasmus' AS "{KTP_FIRST_NAME_COL}",
+                       'Nielsen' AS "{KTP_LAST_NAME_COL}" FROM {POPULATION_TABLE};
+            CREATE TABLE {POPULATION_ECON_TABLE} AS
+                SELECT "{KTP_POPULATION_INDEX_COL}", '[]' AS "{KTP_ECONOMIES_COL}",
+                       NULL AS "{KTP_ECONOMIES_INCOME_GROUP_COL}",
+                       NULL AS "{KTP_ECONOMY_MATCH_COL}",
+                       'Berkeley' AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
+                       '' AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
+                       5 AS "{KTP_PRIORITY_COL}", 'test' AS "{KTP_PRIORITY_GROUP_COL}"
+                FROM {POPULATION_TABLE};
+            CREATE TABLE {REGISTERED_RESOURCES_TABLE} AS
+                SELECT unnest(['a.xlsx', 'b.xlsx']) AS resource_name,
+                       '{FragmentType.EXCEL_ROW.value}' AS fragment_type
+        """)
+    path.chmod(0o400)
+    return path
+
+
+def test_mixed_retrieval_preserves_award_names_and_mask_order(
+    award_source: Path, ssn_parquets: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = NameKey(first_name="Rasmus", last_name="Nielsenlo")
+    k = name.to_json_key()
+    kind = FragmentType.EXCEL_ROW.value
+    ssn_file = json.dumps(ssn_parquets)
+    sampled = InnerDict.from_mapping({
+        KTP_FILENAME_COL: "drawn.xlsx", KTP_FRAGMENT_TYPE_COL: kind,
+        KTP_FRAGMENT_COL: 10, DRAW_LABEL: "175", HCR_CATEGORY_COL: "drawn",
+    }, XlsxMatchProcedure())
+    card = AiAugmentSingularOuterDict(
+        namekey=name, ai_augment_cohort=AiAugmentCohort.NO_GROUND_TRUTH, ai_augment_rnd=1,
+        xlsx_innerdicts=(sampled,), docx_innerdicts=(),
+        ssn_innerdicts=(InnerDict.from_mapping({
+            KTP_FILENAME_COL: ssn_file, KTP_FRAGMENT_TYPE_COL: FragmentType.AUTHOR_ID.value,
+            KTP_FRAGMENT_COL: "A1",
+        }, ParquetMatchProcedure()),),
+    )
+    keys: list[MaskSourceKey] = [
+        source_key(sampled), ("b.xlsx", kind, 3), ("a.xlsx", kind, 2),
+        (ssn_file, FragmentType.AUTHOR_ID.value, "A2"),
+    ]
+    prompts: list[str] = []
+
+    def confirm(prompt: str) -> str:
+        prompts.append(prompt)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    before = file_sha256(award_source)
+    with source_db(award_source) as conn:
+        (result,) = _resolve({k: card}, {k: keys}, award_source, conn)
+    assert len(prompts) == 1 and "population" in prompts[0] and "Parquets" in prompts[0]
+    assert file_sha256(award_source) == before
+    assert [source_key(row) for row in card_rows(result)] == keys
+    assert result.draw_numbers == ("175",)
+    assert result.xlsx_innerdicts[0] == sampled
+    assert [r.data[HCR_CATEGORY_COL] for r in result.xlsx_innerdicts] == [
+        "drawn", "second", "first",
+    ]
+    for row in result.xlsx_innerdicts[1:]:
+        assert row.data[KTP_LAST_NAME_COL] == "Nielsen"
+        assert row.data[KTP_HCR_PRIMARY_AFFILIATIONS_COL] == "Berkeley"
+        assert row.data[DRAW_LABEL] is None and row.data[KTP_XLSX_MATCH_COL] is None
+    assert result.ssn_innerdicts[0].data[KTP_LAST_NAME_COL] == "Nielsenlo"
+
+
 def test_missing_pairs_stay_under_exact_name_and_prompt_once(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, award_source: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     def card(first: str, draw: str, author: str) -> AiAugmentSingularOuterDict:
         return AiAugmentSingularOuterDict(
@@ -345,16 +449,23 @@ def test_missing_pairs_stay_under_exact_name_and_prompt_once(
         one: [source_key(a.xlsx_innerdicts[0]), source_key(b.ssn_innerdicts[0])],
         two: [source_key(b.xlsx_innerdicts[0]), source_key(a.ssn_innerdicts[0])],
     }
-    path = tmp_path / "sample.duckdb"
-    monkeypatch.setattr("builtins.input", lambda _: "n")
-    with pytest.raises(SystemExit, match="Cancelled"):
-        _resolve(targets, keys, path)
-    printed = capsys.readouterr().out
-    assert all(item in printed for item in (str(path), one, two, "A1", "A2"))
-    with pytest.raises(ValueError, match="Only SSN"):
-        _resolve(targets, keys | {one: [keys[two][0]]}, path)
-    with pytest.raises(ValueError, match="Ambiguous"):
-        _resolve({one: a.model_copy(update={"xlsx_innerdicts": a.xlsx_innerdicts * 2}), two: b},
-                 keys, path)
-    with pytest.raises(ValueError, match="Only SSN"):
-        _resolve(targets, keys | {one: [("wrong", "author_id", "A1")]}, path)
+    with source_db(award_source) as conn:
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        with pytest.raises(SystemExit, match="Cancelled"):
+            _resolve(targets, keys, award_source, conn)
+        printed = capsys.readouterr().out
+        assert all(item in printed for item in (str(award_source), one, two, "A1", "A2"))
+        with pytest.raises(ValueError, match="Ambiguous"):
+            _resolve({one: a.model_copy(update={"xlsx_innerdicts": a.xlsx_innerdicts * 2}), two: b},
+                     keys, award_source, conn)
+        wrong_ssn = ("wrong", FragmentType.AUTHOR_ID.value, "A1")
+        with pytest.raises(ValueError, match="Only SSN"):
+            _resolve(targets, keys | {one: [wrong_ssn]}, award_source, conn)
+        with pytest.raises(ValueError, match="Only XLSX"):
+            _resolve(targets, keys | {one: [("x", FragmentType.DOCX_ROW.value, 1)]},
+                     award_source, conn)
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        kind = FragmentType.EXCEL_ROW.value
+        for missing in (keys[two][0], ("a.xlsx", kind, 4), ("other.xlsx", kind, 2)):
+            with pytest.raises(ValueError, match="Missing or ambiguous XLSX"):
+                _resolve(targets, keys | {one: [missing]}, award_source, conn)
