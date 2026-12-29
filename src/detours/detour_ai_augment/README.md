@@ -2028,7 +2028,7 @@ pixi run -e detour-ai-augment python -m src.detours.detour_ai_augment.src.contro
 
 # ===============================================
 # KTP RI pipeline: AI augmentation detour.
-# Production runs run on 2026-12-18 UTC-5,
+# Production runs started on 2026-12-18 UTC-5,
 # aiming to release the outputs as a batch of
 # all remaining, ineligible namekeys with missing
 # manually extracted data (n=29) 
@@ -2083,8 +2083,18 @@ pixi run -e detour-ai-augment python -m src.detours.detour_ai_augment.src.contro
 # case to ensure no inadvertent changes were 
 # applied to it in between the runs.
 # ================================================
-#
-# to be continued
+
+# continued on 2026-12-29, as soon as the
+# upstream eligibility patch was ready to
+# unlock the 29 namekeys for augmentation.
+
+# Run all commands below under the macOS Terminal, 
+# `/bin/zsh`, because it will be used moving forward 
+# for the runs.
+
+# Reuse the 2026-11-18 runs repo as the workdir:
+PWD_20261125="$HOME/2026-01-02_enrich_full_df_20261118"
+
 ```
 
 
