@@ -3,9 +3,15 @@
 
 from pathlib import Path
 
+from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_augment_config import (  # noqa: E501
+    AiAugmentDetourConfig,
+)
+from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import CONFIG_FILENAME
+
+from .helpers import ReproducibleContext
 from .operations.precollect import precollect
 
 if __name__ == "__main__":
     # config originally used in former task
-    former_config = "config_ai_augment.json"
-    precollect(Path(former_config))
+    config = AiAugmentDetourConfig.from_json(Path(CONFIG_FILENAME))
+    precollect(ReproducibleContext(config=config))

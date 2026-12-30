@@ -10,31 +10,29 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
 from src.helpers.outerdict_utils import serialize_outerdict_mask
 
 from ..helpers import (
+    MatchIneligibleContext,
     card_rows,
     mask_row,
-    read_json,
-    sample_path,
     sample_targets,
-    source_db,
     source_key,
     ssn_filename,
     write,
 )
-from ..helpers.vars import BASE, BLUEPRINT
+from ..helpers.locale import Locale
+from ..helpers.vars import BLUEPRINT
 
 
-def precollect(config_path: Path = BASE) -> None:
-    config = read_json(config_path)
-    db_path = sample_path(config) if config_path == BASE else Path(config["db_file"])
-    print(f"Sample database: {db_path}")
-    with source_db(db_path) as conn:
-        chosen = sample_targets(conn, config).values()
-    assert all(len(b.draw_numbers) == 1 for b in chosen), "Expected one draw per selected NameKey"
+def precollect(context: MatchIneligibleContext) -> None:
+    with context.sample_db() as conn:
+        chosen = sample_targets(conn, context.config).values()
+    assert all(len(b.draw_numbers) == 1 for b in chosen), Locale.SINGLE_DRAW_REQUIRED
 
     ssn_counts = [(b, len(b.ssn_innerdicts)) for b in chosen]
     counts = Counter(min(n, 2) for _, n in ssn_counts)
     if len(chosen) != 29 or counts != {0: 3, 1: 6, 2: 20}:
-        raise RuntimeError(f"Unexpected blueprint population: {len(chosen)}, {counts}")
+        raise RuntimeError(Locale.BLUEPRINT_POPULATION_TEMPLATE.format(
+            count=len(chosen), counts=counts,
+        ))
 
     ordered = sorted(
         ssn_counts, key=lambda pair: (min(pair[1], 2), pair[1], pair[0].namekey.to_json_key())
@@ -45,8 +43,8 @@ def precollect(config_path: Path = BASE) -> None:
     }
 
     write(BLUEPRINT, serialize_outerdict_mask(result))
-    print("SSN ktp.filename:", json.dumps(ssn_filename(chosen)))
-    print(f"Wrote {len(result)} NameKeys to {repr(str(BLUEPRINT))}.")
+    print(Locale.SSN_FILENAME_TEMPLATE.format(filename=json.dumps(ssn_filename(chosen))))
+    print(Locale.BLUEPRINT_WRITTEN_TEMPLATE.format(count=len(result), path=str(BLUEPRINT)))
 
     # =========================================
     # Verification of Codex-generated Markdown.
@@ -68,7 +66,7 @@ def precollect(config_path: Path = BASE) -> None:
     reproduced_md_path = Path("tmp/29-reproduced.md")
 
     if not gen_md_path.exists():
-        print("Generated Markdown file does not exist - skipping the check.")
+        print(Locale.MARKDOWN_MISSING)
         return
     lines = gen_md_path.read_text(encoding="utf-8").splitlines()
 
@@ -98,24 +96,26 @@ def precollect(config_path: Path = BASE) -> None:
     expected_rows = [markdown_row_values(b, ssn_count) for b, ssn_count in gen_ordered]
 
     if tuple(lines[:2]) != MARKDOWN_HEADER:
-        raise RuntimeError("Unexpected table header in generated Markdown")
+        raise RuntimeError(Locale.MARKDOWN_HEADER_INVALID)
     actual_rows = []
     for line in lines[2:]:
         if not line.strip():
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if len(cells) != 4:
-            raise RuntimeError(f"Invalid generated Markdown row: {line}")
+            raise RuntimeError(Locale.MARKDOWN_ROW_INVALID_TEMPLATE.format(line=line))
         actual_rows.append(tuple(cells))
     if len(actual_rows) != len(expected_rows):
-        raise RuntimeError(
-            f"Generated Markdown has {len(actual_rows)} rows; expected {len(expected_rows)}"
-        )
+        raise RuntimeError(Locale.MARKDOWN_ROW_COUNT_TEMPLATE.format(
+            actual=len(actual_rows), expected=len(expected_rows),
+        ))
     for number, (actual, expected) in enumerate(zip(actual_rows, expected_rows, strict=True), 1):
         if actual != expected:
-            raise RuntimeError(f"Generated Markdown row {number}: {actual!r} != {expected!r}")
+            raise RuntimeError(Locale.MARKDOWN_ROW_MISMATCH_TEMPLATE.format(
+                number=number, actual=actual, expected=expected,
+            ))
 
-    print(f"Successfully verified AI-generated Markdown table at {repr(str(gen_md_path))}.")
+    print(Locale.MARKDOWN_VERIFIED_TEMPLATE.format(path=str(gen_md_path)))
 
     def render_markdown(rows: Iterable[tuple[AiAugmentSingularOuterDict, int]]) -> str:
         rendered = list(MARKDOWN_HEADER)
@@ -126,14 +126,14 @@ def precollect(config_path: Path = BASE) -> None:
 
     original_hash = hashlib.sha256(gen_md_path.read_bytes()).hexdigest()
     reproduced_hash = hashlib.sha256(render_markdown(gen_ordered).encode("utf-8")).hexdigest()
-    assert reproduced_hash == original_hash, (
-        f"Markdown SHA-256 mismatch: {reproduced_hash} != {original_hash}"
+    assert reproduced_hash == original_hash, Locale.MARKDOWN_HASH_MISMATCH_TEMPLATE.format(
+        actual=reproduced_hash, expected=original_hash,
     )
-    print(f"Reproduced Markdown; hashes match: {reproduced_hash}.")
+    print(Locale.MARKDOWN_REPRODUCED_TEMPLATE.format(digest=reproduced_hash))
     reproduced_md_path.write_bytes(
         render_markdown(ordered).encode("utf-8")
     )
-    print(f"Reordered and saved reproduced Markdown to {repr(str(reproduced_md_path))}.")
+    print(Locale.MARKDOWN_SAVED_TEMPLATE.format(path=str(reproduced_md_path)))
 
 # The Codex-generated Markdown file; expected
 # SHA256 hash sum (with a trailing newline):

@@ -56,19 +56,19 @@ from src.steps.step_09_match_parquet import (
 )
 
 from ..helpers import (
-    MaskSourceKey,
+    MatchIneligibleContext,
+    SourceKeyMask,
     card_rows,
     mask_key,
     read_json,
     require,
-    sample_path,
     sample_targets,
-    source_db,
     source_key,
     ssn_filename,
     write,
 )
-from ..helpers.vars import AUTHOR_ID_PATTERN, BASE, FROZEN, MASK_KEY, REPL, TITLE_LOG_KEY
+from ..helpers.locale import Locale
+from ..helpers.vars import AUTHOR_ID_PATTERN, FROZEN, MASK_KEY, TITLE_LOG_KEY
 
 
 def _work_titles(
@@ -79,21 +79,21 @@ def _work_titles(
     meta = files[TITLE_LOG_KEY]
     path = Path(meta[RESOURCE_PATH_KEY])
     main_log = Path(files[OPENALEX_PAPER_TITLE_LOG_KEY][RESOURCE_PATH_KEY])
-    require(path.resolve() != main_log.resolve(), "The 29 must use a separate work-title log")
+    require(path.resolve() != main_log.resolve(), Locale.SEPARATE_LOG_REQUIRED)
     if not path.exists():
         path.touch(exist_ok=False)
     log = register_resource(
         path, group=ResourceGroup.KTP_PIPELINE_ARTIFACT, fragment_type=FragmentType.CSV_ROW,
         description=meta[RESOURCE_DESCRIPTION_KEY], expected_hash=meta[RESOURCE_SHA256_KEY],
     )
-    print(f"Registered {path}: {log.hash}")
+    print(Locale.REGISTERED_TEMPLATE.format(path=path, digest=log.hash))
     meta = files[OPENALEX_PAPER_TITLE_PARQUET_KEY]
     parquet = register_resource(
         Path(meta[RESOURCE_PATH_KEY]), group=ResourceGroup.KTP_PIPELINE_ARTIFACT,
         fragment_type=FragmentType.PAPER_ID, description=meta[RESOURCE_DESCRIPTION_KEY],
         expected_hash=meta[RESOURCE_SHA256_KEY],
     )
-    print(f"Registered {Path(parquet)}: {parquet.hash}")
+    print(Locale.REGISTERED_TEMPLATE.format(path=Path(parquet), digest=parquet.hash))
 
     supplement = f"{title_table}_supplement"
 
@@ -109,7 +109,9 @@ def _work_titles(
                              [(paper, title) for paper, title, _ in rows])
 
     def refresh_after_append() -> None:
-        print(f"{TITLE_LOG_KEY} SHA-256 for {REPL}: {file_sha256(path)}")
+        print(Locale.TITLE_LOG_HASH_TEMPLATE.format(
+            key=TITLE_LOG_KEY, path=path, digest=file_sha256(path),
+        ))
         load_supplement()
 
     load_supplement()
@@ -127,7 +129,7 @@ def _work_titles(
     materialize_openalex_work_titles(
         conn, title_table, papers_table,
         title_source_sql=title_source_sql,
-        title_source_label=f"parquet ({parquet.name}) supplemented by JSONL ({log.name})",
+        title_source_label=Locale.TITLE_SOURCE_TEMPLATE.format(parquet=parquet.name, log=log.name),
         log_path=path,
         after_append=refresh_after_append,
         log_tag=log_tag,
@@ -149,13 +151,14 @@ def _select_ids(conn: duckdb.DuckDBPyConnection, author_ids: list[str]) -> None:
     """)
 
 
-def _ssn_innerdicts_by_author_id(author_ids: list[str]) -> dict[str, InnerDict]:
-    config = PipelineConfig.from_json(REPL)
+def _ssn_innerdicts_by_author_id(
+    author_ids: list[str], *, config: PipelineConfig,
+) -> dict[str, InnerDict]:
     for resource in register_ssn_parquets(config).values():
-        print(f"Registered {Path(resource)}: {resource.hash}")
+        print(Locale.REGISTERED_TEMPLATE.format(path=Path(resource), digest=resource.hash))
 
     def log_tag(tag: str, message: str) -> None:
-        print(f"[{tag}] {message}")
+        print(Locale.TAGGED_MESSAGE_TEMPLATE.format(tag=tag, message=message))
 
     outer = OuterDict()
     with duckdb.connect() as conn:
@@ -173,13 +176,13 @@ def _ssn_innerdicts_by_author_id(author_ids: list[str]) -> dict[str, InnerDict]:
         )
     rows = [row for group in outer.values() for row in group]
     require(Counter(row.data[KTP_FRAGMENT_COL] for row in rows) == Counter(author_ids),
-            f"Missing or ambiguous author records: {author_ids}")
+            Locale.AUTHOR_RECORDS_INVALID_TEMPLATE.format(ids=author_ids))
     return {row.data[KTP_FRAGMENT_COL]: row for row in rows}
 
 
 def _xlsx_innerdicts_by_source_key(
-    conn: duckdb.DuckDBPyConnection, keys: list[MaskSourceKey], columns: list[str],
-) -> dict[MaskSourceKey, InnerDict]:
+    conn: duckdb.DuckDBPyConnection, keys: list[SourceKeyMask], columns: list[str],
+) -> dict[SourceKeyMask, InnerDict]:
     hcr_payload_suffix, hcr_projection_suffix = xlsx_hcr_suffixes_sql(columns)
     population_sql = xlsx_population_sql(hcr_payload_suffix, pop_names_fields="")
     fields_sql = xlsx_innerdict_fields_sql(
@@ -204,48 +207,54 @@ def _xlsx_innerdicts_by_source_key(
         for row in cursor.fetchall()
     ]
     require(Counter(map(source_key, rows)) == Counter(keys),
-            f"Missing or ambiguous XLSX records: {keys}")
+            Locale.XLSX_RECORDS_INVALID_TEMPLATE.format(keys=keys))
     return {source_key(row): row for row in rows}
 
 
 def _sample_rows(
-    card: AiAugmentSingularOuterDict, keys: list[MaskSourceKey],
-) -> dict[MaskSourceKey, InnerDict]:
+    card: AiAugmentSingularOuterDict, keys: list[SourceKeyMask],
+) -> dict[SourceKeyMask, InnerDict]:
     wanted = set(keys)
     found = {}
     for row in card_rows(card):
         key = source_key(row)
         if key in wanted:
-            require(key not in found, f"Ambiguous source: {card.namekey.to_json_key()} {key}")
+            require(key not in found, Locale.AMBIGUOUS_SOURCE_TEMPLATE.format(
+                namekey=card.namekey.to_json_key(), key=key,
+            ))
             found[key] = row
     return found
 
 
 def _resolve(
     targets: Mapping[str, AiAugmentSingularOuterDict],
-    keys: Mapping[str, list[MaskSourceKey]],
+    keys: Mapping[str, list[SourceKeyMask]],
     db_path: Path,
     conn: duckdb.DuckDBPyConnection,
+    *,
+    context: MatchIneligibleContext,
 ) -> list[AiAugmentSingularOuterDict]:
-    require(keys.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
+    require(keys.keys() == targets.keys(), Locale.MASK_NAMEKEYS_INVALID)
     found = {k: _sample_rows(targets[k], rows) for k, rows in keys.items()}
     missing = [(k, key) for k, rows in keys.items() for key in rows if key not in found[k]]
     if missing:
-        print("NameKey–SourceKey pairs not resolved against sampled cards in", db_path)
+        print(Locale.MISSING_PAIRS_TEMPLATE.format(path=db_path))
         xlsx_pairs = []
         ssn_pairs = []
         for k, key in missing:
-            print(k, key)
+            print(Locale.MISSING_PAIR_TEMPLATE.format(namekey=k, key=key))
             _, kind, value = key
             if kind == FragmentType.EXCEL_ROW.value and isinstance(value, int):
                 xlsx_pairs.append((k, key))
             elif kind == FragmentType.AUTHOR_ID.value:
                 ssn_pairs.append((k, key))
         require(len(xlsx_pairs) + len(ssn_pairs) == len(missing),
-                "Only XLSX excel_row and SSN author_id SourceKeys can be retrieved")
+                Locale.RETRIEVAL_UNSUPPORTED)
         sources = []
         if xlsx_pairs:
-            sources.append("the sample database population using _xlsx_innerdicts_by_source_key()")
+            sources.append(Locale.XLSX_SOURCE_TEMPLATE.format(
+                function=_xlsx_innerdicts_by_source_key.__name__,
+            ))
         if ssn_pairs:
             filename = ssn_filename(targets.values())
             author_ids = [
@@ -254,11 +263,12 @@ def _resolve(
                 and AUTHOR_ID_PATTERN.fullmatch(author)
             ]
             require(len(author_ids) == len(ssn_pairs),
-                    "Only SSN author_id SourceKeys from the sampled Parquets can be retrieved")
-            sources.append("the original SSN v2 Parquets using _ssn_innerdicts_by_author_id()")
-        answer = input(f"Attempt resolution against {' and '.join(sources)}? [y/N] ")
-        if answer.strip().lower() != "y":
-            raise SystemExit("Cancelled before retrieval")
+                    Locale.SSN_SOURCE_INVALID)
+            sources.append(Locale.SSN_SOURCE_TEMPLATE.format(
+                function=_ssn_innerdicts_by_author_id.__name__,
+            ))
+        if not context.confirm(Locale.retrieval_prompt(sources)):
+            raise SystemExit(Locale.RETRIEVAL_CANCELLED)
 
         if xlsx_pairs:
             first_namekey, _ = xlsx_pairs[0]
@@ -268,9 +278,11 @@ def _resolve(
             awards = _xlsx_innerdicts_by_source_key(conn, xlsx_keys, columns)
             for k, key in xlsx_pairs:
                 found[k][key] = awards[key]
-            print(f"Retrieved {len(awards)} XLSX InnerDicts for {len(xlsx_pairs)} missing pairs")
+            print(Locale.XLSX_RETRIEVED_TEMPLATE.format(count=len(awards), pairs=len(xlsx_pairs)))
         if ssn_pairs:
-            retrieved = _ssn_innerdicts_by_author_id(list(dict.fromkeys(author_ids)))
+            retrieved = _ssn_innerdicts_by_author_id(
+                list(dict.fromkeys(author_ids)), config=context.config,
+            )
             for (k, key), author in zip(ssn_pairs, author_ids, strict=True):
                 card = targets[k]
                 row = retrieved[author]
@@ -279,7 +291,7 @@ def _resolve(
                     KTP_LAST_NAME_COL: card.namekey.last_name,
                     DRAW_LABEL: card.draw_number,
                 }})
-            print(f"Retrieved {len(retrieved)} SSN InnerDicts for {len(ssn_pairs)} missing pairs")
+            print(Locale.SSN_RETRIEVED_TEMPLATE.format(count=len(retrieved), pairs=len(ssn_pairs)))
 
     resolved = []
     for k, requested in keys.items():
@@ -294,33 +306,38 @@ def _resolve(
         )
         # The card representation groups sections by source. Never silently reorder the mask.
         require(list(map(source_key, card_rows(replacement))) == requested,
-                f"Cannot reproduce ordered SourceKeys: {k}")
-        print(card.draw_number, k, card.ai_augment_ineligibility_category,
-              f"resolved {len(rows)} SourceKeys")
+                Locale.SOURCE_ORDER_INVALID_TEMPLATE.format(key=k))
+        require(replacement.draw_numbers == card.draw_numbers,
+                Locale.DRAW_MISMATCH_TEMPLATE.format(
+                    key=k, expected=card.draw_numbers, actual=replacement.draw_numbers,
+                ))
+        print(Locale.RESOLVED_TEMPLATE.format(
+            draw=card.draw_number, key=k, category=card.ai_augment_ineligibility_category,
+            count=len(rows),
+        ))
         resolved.append(replacement)
     return resolved
 
 
-def freeze() -> None:
-    entry = read_json(REPL)["files_config"][MASK_KEY]
+def freeze(context: MatchIneligibleContext) -> None:
+    config = context.config
+    entry = config.files_config[MASK_KEY]
     mask = AiAugmentRegisteredResource.from_config_entry(
         entry, resource_key=MASK_KEY, fragment_type=FragmentType.LINE_NUMBER,
         verify_hash_on_init=True,
     )
-    print(f"Registered {Path(mask)}: {mask.hash}")
+    print(Locale.REGISTERED_TEMPLATE.format(path=Path(mask), digest=mask.hash))
     keys = {k: list(map(mask_key, rows)) for k, rows in read_json(Path(mask)).items()}
-    print(f"{len(keys)} NameKeys; {sum(map(len, keys.values()))} SourceKeys")
-    answer = input("Has the manual OuterDict mask been reviewed and finalized? [y/N] ")
-    if answer.strip().lower() != "y":
-        raise SystemExit("Cancelled before opening the sample database")
+    print(Locale.MASK_COUNTS_TEMPLATE.format(names=len(keys), sources=sum(map(len, keys.values()))))
+    if not context.confirm(Locale.MASK_PROMPT):
+        raise SystemExit(Locale.MASK_CANCELLED)
 
-    config = read_json(BASE)
-    path = sample_path(config)
-    print("Verified sample database:", path)
-    with source_db(path) as conn:
+    with context.sample_db() as conn:
         targets = sample_targets(conn, config)
-        resolved = _resolve(targets, keys, path, conn)
+        resolved = _resolve(targets, keys, context.sample_path, conn, context=context)
     write(FROZEN, dumps_jsonlines(card.serialize() for card in resolved) + "\n")
-    print(f"Froze {len(resolved)} researchers in {FROZEN}; SHA-256: {file_sha256(FROZEN)}")
+    print(Locale.FROZEN_TEMPLATE.format(
+        count=len(resolved), path=FROZEN, digest=file_sha256(FROZEN),
+    ))
     queue = sorted((c.draw_number for c in resolved), key=_draw_sort_key)
-    print("Release queue:", ", ".join(queue))
+    print(Locale.release_queue(queue))

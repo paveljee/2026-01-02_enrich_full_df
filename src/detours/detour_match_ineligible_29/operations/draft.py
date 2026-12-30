@@ -8,6 +8,7 @@ from src.helpers.data_models.sourcekey import FragmentType
 from src.helpers.outerdict_utils import serialize_outerdict_mask
 
 from ..helpers import mask_key, mask_row, read_manual_mask, require, ssn_filename, write
+from ..helpers.locale import Locale
 from ..helpers.vars import AUTHOR_ID_PATTERN, DRAFT
 
 
@@ -16,7 +17,7 @@ def mask_ids(
     *, filename: str,
 ) -> dict[str, str]:
     """Returns:  `k: namekey str; v: authorid str`"""
-    require(mask.keys() == targets.keys(), "Mask must contain exactly the 29 original NameKeys")
+    require(mask.keys() == targets.keys(), Locale.MASK_NAMEKEYS_INVALID)
     result = {}
     for key, rows in mask.items():
         authors = []
@@ -24,7 +25,7 @@ def mask_ids(
             if kind == FragmentType.AUTHOR_ID.value:
                 require(file == filename and isinstance(value, str)
                         and (not value or AUTHOR_ID_PATTERN.fullmatch(value) is not None),
-                        f"Invalid mask: {key}")
+                        Locale.INVALID_MASK_TEMPLATE.format(key=key))
                 authors.append(str(value))
         result[key] = authors[0] if len(authors) == 1 else ""
     return result
@@ -41,18 +42,20 @@ def proposed_mask(
     for key, author in original.items():
         if author:
             if author != ids[key]:
-                print("Manual exception:", key, author, "OpenAlex:", ids[key])
+                print(Locale.MANUAL_EXCEPTION_TEMPLATE.format(
+                    key=key, author=author, suggestion=ids[key],
+                ))
             continue
         suggestion = ids[key]
         if not suggestion:
-            print("No SSN suggestion:", key)
+            print(Locale.NO_SUGGESTION_TEMPLATE.format(key=key))
             continue
         rows = mask[key]
         selected = mask_row((filename, FragmentType.AUTHOR_ID.value, suggestion))
         rows[:] = [row for row in rows
                    if mask_key(row)[1] != FragmentType.AUTHOR_ID.value or row == selected]
         if selected not in rows:
-            print("Suggested ID absent from mask:", key, suggestion)
+            print(Locale.SUGGESTION_ABSENT_TEMPLATE.format(key=key, suggestion=suggestion))
             rows.append(selected)
     return original
 

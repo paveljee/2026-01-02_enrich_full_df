@@ -3,12 +3,10 @@ import io
 import json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any, TypeAlias
 
 import duckdb
 
-import src.helpers.openalex as ox
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     DRAW_PILOT_PREFIX,
     AiAugmentCohort,
@@ -38,24 +36,20 @@ from src.helpers.vars import (
     KTP_FRAGMENT_COL,
     KTP_INNERDICT_JSONLINES_COL,
     KTP_NAMEKEY_COL,
-    OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
 )
 
 from ..helpers import (
-    MaskSourceKey,
+    MatchIneligibleContext,
+    SourceKeyMask,
     read_json,
     require,
-    source_db,
     source_key,
     ssn_filename,
-    verify,
     write,
 )
+from ..helpers.locale import Locale
 from ..helpers.vars import (
-    CONFIG_MODE3_HASH,
-    DONOR,
     DRAFT,
-    MODE3,
     OUTERDICT_MASK_EXCLUDED_TABLE,
     REGISTRY_SQL,
     REPORT,
@@ -65,13 +59,11 @@ from .draft import mask_ids
 
 _DonorRows: TypeAlias = tuple[
     Mapping[str, list[str]],
-    Mapping[str, Sequence[MaskSourceKey]],
+    Mapping[str, Sequence[SourceKeyMask]],
     Mapping[str, tuple[InnerDict, ...]],
     Mapping[str, tuple[str, tuple[InnerDict, ...]]],
 ]
-_ReportCell: TypeAlias = str | int | bool | None | list[MaskSourceKey]
-
-_DUCKDB_CONFIG: dict[str, Any] = {}  # resource greedy!
+_ReportCell: TypeAlias = str | int | bool | None | list[SourceKeyMask]
 
 
 def load_rows(
@@ -83,7 +75,8 @@ def load_rows(
         SELECT {quote(KTP_NAMEKEY_COL)}, {quote(KTP_INNERDICT_JSONLINES_COL)} FROM {table}
         WHERE {quote(KTP_NAMEKEY_COL)} IN (SELECT unnest(?))
     """, [sorted(keys)]).fetchall()
-    require(Counter(key for key, _ in rows) == Counter(keys), f"Missing or duplicate {table} keys")
+    require(Counter(key for key, _ in rows) == Counter(keys),
+            Locale.TABLE_KEYS_INVALID_TEMPLATE.format(table=table))
     return {
         k: _innerdict_json_rows(
             data, table_name=table, namekey=NameKey.from_json_key(k), procedure=procedure,
@@ -98,6 +91,8 @@ def donor_rows(
     registry: set[tuple[str, str]],
     ids: Mapping[str, str | None],
     approved: Mapping[str, str],
+    *,
+    context: MatchIneligibleContext,
 ) -> _DonorRows:
     """Arguments:
     
@@ -129,22 +124,22 @@ def donor_rows(
                (SELECT count(*) FROM {OUTERDICT_MASK_EXCLUDED_TABLE}),
                (SELECT count(*) FROM {DOCX_INNERDICT_TABLE})
     """).fetchone()
-    require(counts == (59665, 19786, 4060, 543), f"Unexpected donor: {counts}")
+    require(counts == (59665, 19786, 4060, 543),
+            Locale.DONOR_INVALID_TEMPLATE.format(counts=counts))
     registered = set(conn.execute(REGISTRY_SQL).fetchall())
     different = {name for name, digest in registry ^ registered}
-    require(len(registered) == len(registry) == 34 and different == {
-        ox.openalex_author_search_log_path().name, ox.openalex_paper_title_log_path().name,
-        OPENALEX_PAPER_TITLE_PARQUET_FILENAME
-    }, f"Unexpected resource differences: {different}")
-    print("Pinned source/donor resource differences:", sorted(registry ^ registered))
+    require(len(registered) == len(registry) == 34
+            and different == context.expected_differing_resources,
+            Locale.REGISTRY_MISMATCH_TEMPLATE.format(different=different))
+    print(Locale.REGISTRY_DIFFERENCES_TEMPLATE.format(different=sorted(registry ^ registered)))
 
     aliases: defaultdict[str, list[str]] = defaultdict(list)
-    origins: defaultdict[str, list[MaskSourceKey]] = defaultdict(list)
+    origins: defaultdict[str, list[SourceKeyMask]] = defaultdict(list)
     order: dict[str, str] = {}
     wanted = set(approved.values()) - {""}   # set of approved authorids
     remaining = set(sample)
     draws = conn.execute(SAMPLES_SQL).fetchall()
-    require(len(draws) == 59665, "Incomplete all-mode3 population")
+    require(len(draws) == 59665, Locale.DONOR_INCOMPLETE)
     for filename, fragment, draw, first, last in draws:  # go over ALL pop rows!
         if draw.startswith(DRAW_PILOT_PREFIX) or int(draw) <= 300:
             remaining.remove((filename, fragment, draw, first, last))
@@ -158,7 +153,7 @@ def donor_rows(
             if approved_or_top_id in wanted:
                 # sourcekey for each xlsx row having this authorid
                 origins[key].append((filename, FragmentType.EXCEL_ROW.value, fragment))
-    require(not remaining and order.keys() == ids.keys(), "Population or sample lineage mismatch")
+    require(not remaining and order.keys() == ids.keys(), Locale.LINEAGE_MISMATCH)
     for k in sorted(order, key=lambda k: _draw_sort_key(order[k])):
         author = approved.get(k, ids[k])  # authorid
         if author is not None and author in wanted:
@@ -207,18 +202,18 @@ def collate(
         author = approved[k]  # authorid from draft mask file
         group = aliases[author]  # all pop namekeys resolving to approved[k]
         # according to draft mask, in draw order
-        awards: dict[MaskSourceKey, InnerDict] = {}  # collect xlsx rows
+        awards: dict[SourceKeyMask, InnerDict] = {}  # collect xlsx rows
         for alias in group:  # go over all pop namekeys for approved[k] above
             # filter out non-v3 xlsx matches coming from all-mode3 db
             rows = xlsx_v3_innerdicts(NameKey.from_json_key(alias), xlsx[alias])
             # cross-check these, as source keys, against all-mode3's step 5 view
             require(Counter(map(source_key, rows)) == Counter(origins[alias]),
-                    f"XLSX coverage: {alias}")
+                    Locale.XLSX_COVERAGE_TEMPLATE.format(alias=alias))
             for row in rows:
                 # format each row as sourcekey
                 file, kind, number = source_key(row)
                 require((file, kind, number) not in awards,
-                        f"Conflicting XLSX source: {file}, {number}")
+                        Locale.XLSX_CONFLICT_TEMPLATE.format(file=file, number=number))
                 # if drawn amongst 310, get it
                 draw = sample_draws.get((file, number))
                 awards[file, kind, number] = row.model_copy(update={
@@ -236,7 +231,7 @@ def collate(
                        "sample" if own else source, group[0] if group else "", json.dumps(group),
                        sorted(awards.keys() - prior), sorted(prior - awards.keys())])
         if not author or not matches:
-            print("Unresolved:", k, author)
+            print(Locale.UNRESOLVED_TEMPLATE.format(key=k, author=author))
             # | Selected ID | Original SSN match | Donor SSN match | Outcome |
             # |---|---|---|---|
             # | Empty | — | — | Unresolved |
@@ -247,7 +242,7 @@ def collate(
         # Multiple matching InnerDicts are a separate failure: 
         # the immediately subsequent `require(len(matches) == 1, ...)` 
         # raises an exception.
-        require(len(matches) == 1, f"Ambiguous SSN evidence: {k}, {author}")
+        require(len(matches) == 1, Locale.AMBIGUOUS_SSN_TEMPLATE.format(key=k, author=author))
         ssn = matches[0].model_copy(update={"data": matches[0].data | {DRAW_LABEL: b.draw_number}})
         ordered = sorted(awards.values(), key=lambda r: (r.data[DRAW_LABEL] is None, source_key(r)))
         resolved.append(AiAugmentSingularOuterDict(
@@ -265,6 +260,8 @@ def report(
     original: Mapping[str, str],
     sample: Sequence[tuple[Any, ...]],
     registry: set[tuple[str, str]],
+    *,
+    context: MatchIneligibleContext,
 ) -> None:
     """See `collect` for provenance and description of inputs.
     
@@ -273,27 +270,18 @@ def report(
     # approved contains 29 `namekey: authorid` from ox pop search log
     approved = mask_ids(read_json(DRAFT), targets, filename=ssn_filename(targets.values()))
     # the below safeguards against approved differing from original
-    require(all(not a or a == approved[k] for k, a in original.items()), "Vetted ID overwritten")
+    require(all(not a or a == approved[k] for k, a in original.items()),
+            Locale.VETTED_ID_OVERWRITTEN)
     require(len({a for a in approved.values() if a}) == sum(map(bool, approved.values())),
-            "Conflicting targets share an author ID; review the draft")
-    # hardcoded hash sum of mode 3 config file
-    source = read_json(verify(MODE3, CONFIG_MODE3_HASH))
+            Locale.CONFLICTING_TARGETS)
     # codex added below a prompt to user that warns 
     # this is resource greedy, do they wish to proceed
-    if input(
-        "Reading the all-mode3 donor database with DuckDB defaults may use substantial "
-        "memory and CPU. Proceed? [y/N] "
-    ).strip().lower() != "y":
-        raise SystemExit("Cancelled before opening the all-mode3 donor database")
-    with source_db(
-        path=verify(Path(source["db_file"]), DONOR),
-        duckdb_config=_DUCKDB_CONFIG,
-    ) as conn:
-        data = donor_rows(conn, sample, registry, ids, approved)
+    with context.donor_db() as conn:
+        data = donor_rows(conn, sample, registry, ids, approved, context=context)
     resolved, report = collate(targets, ids, original, approved, sample, data)
     buffer = io.StringIO()
     csv.writer(buffer, delimiter="\t", lineterminator="\n").writerows(report)
     text = buffer.getvalue()
-    print(f"{len(resolved)}/29 resolved; draft: {DRAFT}; report: {REPORT}")
+    print(Locale.REPORT_TEMPLATE.format(count=len(resolved), draft=DRAFT, report=REPORT))
     write(REPORT, text)
-    print("Review the report and draft. After any draft edits rerun report.")
+    print(Locale.REVIEW_REPORT)

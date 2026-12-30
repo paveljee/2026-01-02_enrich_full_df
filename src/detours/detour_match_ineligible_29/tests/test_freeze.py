@@ -36,8 +36,12 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
 )
 from src.detours.detour_ai_augment.src.control_centre.dashboard.ui import _BackendDatabaseClient
 from src.detours.detour_ai_augment.tests.control_centre.test_ui import controller, set_researchers
+from src.detours.detour_match_ineligible_29.__main__ import _parse_args, _run_operations
 from src.detours.detour_match_ineligible_29.helpers import (
-    MaskSourceKey,
+    MatchIneligibleContext,
+    RegressionContext,
+    ReproducibleContext,
+    SourceKeyMask,
     card_rows,
     mask_key,
     mask_row,
@@ -46,14 +50,13 @@ from src.detours.detour_match_ineligible_29.helpers import (
     source_key,
 )
 from src.detours.detour_match_ineligible_29.helpers.vars import (
-    BASE,
     BLUEPRINT,
     FROZEN,
     MASK_FILENAME,
     MASK_KEY,
-    REPL,
     RESOURCE_POOR_DUCKDB_CONFIG,
     TITLE_LOG_KEY,
+    Operation,
 )
 from src.detours.detour_match_ineligible_29.operations.freeze import (
     _resolve,
@@ -62,7 +65,6 @@ from src.detours.detour_match_ineligible_29.operations.freeze import (
     _work_titles,
     freeze,
 )
-from src.detours.detour_match_ineligible_29.operations.precollect import precollect
 from src.helpers.config import PipelineConfig
 from src.helpers.data_models.outerdict import InnerDict, NameKey
 from src.helpers.data_models.sourcekey import FragmentType
@@ -117,13 +119,20 @@ from src.helpers.vars import (
 )
 from tests.test_step_09_match_parquet import _write_step_09_fixture_parquet
 
+BASE = Path("config_ai_augment_prod_20261125.json")
+
+
+@pytest.fixture
+def ai_config(pytestconfig: pytest.Config) -> AiAugmentDetourConfig:
+    return AiAugmentDetourConfig.from_json(pytestconfig.rootpath / BASE, verify_hash_on_init=False)
+
 
 @pytest.fixture
 def title_inputs(
-    tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch,
-) -> PipelineConfig:
+    tmp_path: Path, ai_config: AiAugmentDetourConfig, monkeypatch: pytest.MonkeyPatch,
+) -> AiAugmentDetourConfig:
     monkeypatch.chdir(tmp_path)
-    config = PipelineConfig.model_validate(read_json(pytestconfig.rootpath / REPL))
+    config = ai_config
     main = tmp_path / "pipeline.jsonl"
     main.write_text("must not change")
     private = tmp_path / "separate.jsonl"
@@ -203,12 +212,13 @@ def ssn_parquets(title_inputs: PipelineConfig) -> list[str]:
             title_inputs.files_config[key] = {
                 "path": str(path), "desc": key, "sha256": file_sha256(path),
             }
-    REPL.write_text(title_inputs.model_dump_json())
     return [f"{key}.parquet" for key in inputs]
 
 
-def test_direct_id_batch_keeps_zero_hits(ssn_parquets: list[str]) -> None:
-    retrieved = _ssn_innerdicts_by_author_id(["A1", "A2"])
+def test_direct_id_batch_keeps_zero_hits(
+    ssn_parquets: list[str], title_inputs: PipelineConfig,
+) -> None:
+    retrieved = _ssn_innerdicts_by_author_id(["A1", "A2"], config=title_inputs)
     for row in retrieved.values():
         assert row.data[KTP_SSNAD_MATCH_COL] is None
         assert row.data[KTP_SSN_HIT_RULE_KEY] is None
@@ -231,8 +241,10 @@ def _context(path: Path) -> AiAugmentBackendContext:
     )
 
 
+@pytest.mark.parametrize("context_type", [RegressionContext, ReproducibleContext])
 def test_sample_to_frozen_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config,
+    context_type: type[MatchIneligibleContext],
 ) -> None:
     monkeypatch.chdir(tmp_path)
     source, batches = tmp_path / "source.duckdb", tmp_path / "map.csv"
@@ -264,18 +276,31 @@ def test_sample_to_frozen_backend(
                     ]),
                 ])
     source.chmod(0o400)
-    monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.SOURCE",
-                        file_sha256(source))
+    if context_type is RegressionContext:
+        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.HOST", tmp_path)
+        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.SOURCE",
+                            file_sha256(source))
     replay = tmp_path / "replay.jsonl"
     replay.touch()
     config = read_json(pytestconfig.rootpath / BASE)
-    config["db_file"] = str(source)
+    config["db_file"] = source.name
     files = config["files_config"]
     files[MAP_SUBSET_0_TO_BATCH_KEY] = _entry(batches)
     files[REPLAY_LOG_KEY] = _entry(replay)
     BASE.write_text(json.dumps(config))
     before = _context(BASE).ai_augment_singular_outerdict_blueprints
-    precollect()
+    mode = "--regression" if context_type is RegressionContext else "--reproducible"
+    flags = ["--config", str(BASE), mode, "--new"]
+    prompts: list[str] = []
+
+    def stop(prompt: str) -> str:
+        prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr("builtins.input", stop)
+    _run_operations(_parse_args(flags), context_type(config=AiAugmentDetourConfig.from_json(BASE)))
+    assert prompts == ["Continue to next operation? [y/N]\n> "]
+    assert not FROZEN.exists()
     mask = read_json(BLUEPRINT)
     assert len(mask) == 29
     for entry in mask.values():
@@ -284,9 +309,12 @@ def test_sample_to_frozen_backend(
         entry[2:] = reversed(entry[2:])
     manual = tmp_path / MASK_FILENAME
     manual.write_text(serialize_outerdict_mask(mask))
-    REPL.write_text(json.dumps({"files_config": {MASK_KEY: _entry(manual)}}))
-    monkeypatch.setattr("builtins.input", lambda _: "y")
-    freeze()
+    files[MASK_KEY] = _entry(manual)
+    BASE.write_text(json.dumps(config))
+    args = _parse_args([Operation.FREEZE.value, *flags, "--yes", "--non-interactive"])
+    context = context_type(config=AiAugmentDetourConfig.from_json(BASE), auto_confirm=args.yes)
+    _run_operations(args, context)
+    assert len(prompts) == 1
     files[RESOLVED_29_KEY] = _entry(FROZEN)
     BASE.write_text(json.dumps(config))
     after = _context(BASE)
@@ -315,7 +343,13 @@ def test_sample_to_frozen_backend(
             assert source_key(row)[0] in section.splitlines()[0]
         pull = [json.loads(line) for line in configured_pull_lines(b)]
         assert pull[:-1] == [r.data for r in (*b.xlsx_innerdicts, *b.ssn_innerdicts)]
-    records = loads_jsonlines(FROZEN.read_text())
+    frozen = FROZEN.read_text()
+    records = loads_jsonlines(frozen)
+    records[0]["xlsx_innerdicts"][0][DRAW_LABEL] = "different"
+    FROZEN.write_text(dumps_jsonlines(records))
+    with pytest.raises(ValueError, match="Invalid"):
+        apply_resolved_29(before, _entry(FROZEN))
+    records = loads_jsonlines(frozen)
     FROZEN.write_text(dumps_jsonlines(records[:-1]))
     with pytest.raises(ValueError):
         _context(BASE)  # hash verification even when disabled for the managed launch
@@ -329,19 +363,20 @@ def test_sample_to_frozen_backend(
 
 
 def test_freeze_verifies_mask_before_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ai_config: AiAugmentDetourConfig,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     path = tmp_path / MASK_FILENAME
     path.write_text("{}")
-    REPL.write_text(json.dumps({"files_config": {MASK_KEY: _entry(path)}}))
+    ai_config.files_config[MASK_KEY] = _entry(path)
+    context = RegressionContext(config=ai_config)
     path.write_text("changed")
     with pytest.raises(ValueError, match=MASK_KEY):
-        freeze()
+        freeze(context)
     path.write_text("{}")
     monkeypatch.setattr("builtins.input", lambda _: "")
     with pytest.raises(SystemExit, match="Cancelled"):
-        freeze()
+        freeze(context)
     assert not FROZEN.exists()
 
 
@@ -378,6 +413,7 @@ def award_source(tmp_path: Path) -> Path:
 
 def test_mixed_retrieval_preserves_award_names_and_mask_order(
     award_source: Path, ssn_parquets: list[str], monkeypatch: pytest.MonkeyPatch,
+    title_inputs: AiAugmentDetourConfig,
 ) -> None:
     name = NameKey(first_name="Rasmus", last_name="Nielsenlo")
     k = name.to_json_key()
@@ -395,7 +431,7 @@ def test_mixed_retrieval_preserves_award_names_and_mask_order(
             KTP_FRAGMENT_COL: "A1",
         }, ParquetMatchProcedure()),),
     )
-    keys: list[MaskSourceKey] = [
+    keys: list[SourceKeyMask] = [
         source_key(sampled), ("b.xlsx", kind, 3), ("a.xlsx", kind, 2),
         (ssn_file, FragmentType.AUTHOR_ID.value, "A2"),
     ]
@@ -407,8 +443,11 @@ def test_mixed_retrieval_preserves_award_names_and_mask_order(
 
     monkeypatch.setattr("builtins.input", confirm)
     before = file_sha256(award_source)
+    context = ReproducibleContext(config=title_inputs)
     with source_db(award_source) as conn:
-        (result,) = _resolve({k: card}, {k: keys}, award_source, conn)
+        (result,) = _resolve({k: card}, {k: keys}, award_source, conn, context=context)
+        with pytest.raises(ValueError, match="Draw mismatch.*175"):
+            _resolve({k: result}, {k: keys[1:3]}, award_source, conn, context=context)
     assert len(prompts) == 1 and "population" in prompts[0] and "Parquets" in prompts[0]
     assert file_sha256(award_source) == before
     assert [source_key(row) for row in card_rows(result)] == keys
@@ -426,6 +465,7 @@ def test_mixed_retrieval_preserves_award_names_and_mask_order(
 
 def test_missing_pairs_stay_under_exact_name_and_prompt_once(
     monkeypatch: pytest.MonkeyPatch, award_source: Path, capsys: pytest.CaptureFixture[str],
+    ai_config: AiAugmentDetourConfig,
 ) -> None:
     def card(first: str, draw: str, author: str) -> AiAugmentSingularOuterDict:
         return AiAugmentSingularOuterDict(
@@ -449,23 +489,24 @@ def test_missing_pairs_stay_under_exact_name_and_prompt_once(
         one: [source_key(a.xlsx_innerdicts[0]), source_key(b.ssn_innerdicts[0])],
         two: [source_key(b.xlsx_innerdicts[0]), source_key(a.ssn_innerdicts[0])],
     }
+    context = ReproducibleContext(config=ai_config)
     with source_db(award_source) as conn:
         monkeypatch.setattr("builtins.input", lambda _: "n")
         with pytest.raises(SystemExit, match="Cancelled"):
-            _resolve(targets, keys, award_source, conn)
+            _resolve(targets, keys, award_source, conn, context=context)
         printed = capsys.readouterr().out
         assert all(item in printed for item in (str(award_source), one, two, "A1", "A2"))
         with pytest.raises(ValueError, match="Ambiguous"):
             _resolve({one: a.model_copy(update={"xlsx_innerdicts": a.xlsx_innerdicts * 2}), two: b},
-                     keys, award_source, conn)
+                     keys, award_source, conn, context=context)
         wrong_ssn = ("wrong", FragmentType.AUTHOR_ID.value, "A1")
         with pytest.raises(ValueError, match="Only SSN"):
-            _resolve(targets, keys | {one: [wrong_ssn]}, award_source, conn)
+            _resolve(targets, keys | {one: [wrong_ssn]}, award_source, conn, context=context)
         with pytest.raises(ValueError, match="Only XLSX"):
             _resolve(targets, keys | {one: [("x", FragmentType.DOCX_ROW.value, 1)]},
-                     award_source, conn)
+                     award_source, conn, context=context)
         monkeypatch.setattr("builtins.input", lambda _: "y")
         kind = FragmentType.EXCEL_ROW.value
         for missing in (keys[two][0], ("a.xlsx", kind, 4), ("other.xlsx", kind, 2)):
             with pytest.raises(ValueError, match="Missing or ambiguous XLSX"):
-                _resolve(targets, keys | {one: [missing]}, award_source, conn)
+                _resolve(targets, keys | {one: [missing]}, award_source, conn, context=context)

@@ -1,4 +1,5 @@
 import re
+from enum import StrEnum, auto
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,15 @@ from src.helpers.vars import (
     OPENALEX_PAPER_TITLE_LOG_KEY,
 )
 
-BASE = Path("config_ai_augment_prod_20261125.json")
-REPL = Path("config.repl.json")
+
+class Operation(StrEnum):
+    PRECOLLECT = auto()
+    COLLECT = auto()
+    DRAFT = auto()
+    FREEZE = auto()
+    REPORT = auto()
+
+
 MODE3 = Path("config.repl.all_mode3.json")
 CONFIG_MODE3_HASH = "74ad287b3c2b46aa078d54056ca616c1dd45fa607480589b2f32b41df52bd309"
 HOST = Path.home() / "2026-01-02_enrich_full_df_20261118"

@@ -31,10 +31,20 @@ def _apply_checked_replacements(
     blueprints: tuple[AiAugmentSingularOuterDict, ...],
     replacements: Iterable[AiAugmentSingularOuterDict],
 ) -> tuple[AiAugmentSingularOuterDict, ...]:
-    """Consume each staging NameKey once so no researcher is added, repeated or skipped.
+    """Make the 29 reviewed researchers eligible for AI augmentation at Backend
+    startup without modifying the sample database.
 
-    Draws come from the retained InnerDicts, so editing the mask can change them
-    even when the NameKey is unchanged.
+    `apply_resolved_29` passes the original `blueprints` derived from the sample
+    database and the `replacements` read from the JSONL written by `prepare-29 freeze`.
+    Each replacement already contains the InnerDicts selected by the manual
+    OuterDict mask and assigns the researcher to `AiAugmentCohort.NO_GROUND_TRUTH`.
+
+    The returned tuple preserves the original order. Each replacement takes the
+    position of the blueprint with the same NameKey; all other blueprints are unchanged.
+
+    Raises ValueError unless the replacements cover exactly the NameKeys whose
+    original ineligibility category is in `STAGING_29`, once each, and preserve
+    the draw numbers for each NameKey in the sample database the Backend loaded.
     """
     targets = staging_29_positions(blueprints)
     result = list(blueprints)
