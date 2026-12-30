@@ -71,7 +71,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     CODEX_CITE_MARKER_SUFFIX,
     CODEX_PAYLOAD_KEY,
     CODEX_TYPE_KEY,
-    COMPACT_JSON_SEPARATORS,
     EVIDENCE_ITEMS_ACCEPTED_DEF,
     EVIDENCE_OUTCOME_UNMATCHED,
     EVIDENCE_OUTCOME_V1_EXACT,
@@ -127,6 +126,7 @@ from src.helpers.data_models import (
     NameKey,
 )
 from src.helpers.vars import (
+    COMPACT_JSON_SEPARATORS,
     DRAW_LABEL,
     KTP_FILENAME_COL,
     KTP_FIRST_NAME_COL,

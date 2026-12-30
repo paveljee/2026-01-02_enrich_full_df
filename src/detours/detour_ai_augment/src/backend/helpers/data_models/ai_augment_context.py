@@ -42,6 +42,10 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     AiAugmentCohort,
     AiAugmentIneligibilityCategory,
 )
+from src.detours.detour_ai_augment.protected.src.backend.patch_ineligible_29 import (
+    RESOLVED_29_KEY,
+    apply_resolved_29,
+)
 from src.detours.detour_ai_augment.protected.src.shared import pydantic_diagnostic_json
 from src.helpers.architecture import FrozenStrictModel, implements
 from src.helpers.data_models import InnerDict, MatchingProcedure, NameKey
@@ -473,11 +477,14 @@ def _load_ai_augment_singular_outerdict_blueprints(
     source_conn: duckdb.DuckDBPyConnection | None = None
     try:
         source_conn = duckdb.connect(str(pipeline_config.db_file), read_only=True)
-        return _derive_ai_augment_singular_outerdicts(
+        blueprints = _derive_ai_augment_singular_outerdicts(
             source_conn,
             release_batches,
             sample_seed=pipeline_config.sample_seed,
         )
+        if RESOLVED_29_KEY in pipeline_config.files_config:
+            return apply_resolved_29(blueprints, pipeline_config.files_config[RESOLVED_29_KEY])
+        return blueprints
     except duckdb.Error as exc:
         raise ValueError(Locale.SOURCE_DUCKDB_VALIDATION_FAILED) from exc
     finally:

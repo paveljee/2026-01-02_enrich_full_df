@@ -54,6 +54,19 @@ a substitute for current user instructions.
 - Git is read-only in this repository, across sessions, with no exceptions.
   Never use Git to stage, commit, restore, reset, checkout, merge, rebase, or
   otherwise write.
+  The operator stages, unstages and commits during work without notice.
+  Treat the index as their reviewed snapshot and the unstaged diff as the
+  incremental review. Recheck HEAD, index and worktree before edits or
+  handoffs. A disappearing diff can mean a commit, not a rollback.
+  Record the exact Git blob IDs of the tested code in the verification log.
+  Compare them with the worktree, index and HEAD at handoff. If the code
+  changed, rerun affected checks; report results only for the version tested.
+  Distinguish this workspace from the operator's separate Mac development
+  and production checkouts. Specify the snapshot and required files for
+  operator commands; never assume copying, committing or syncing occurred.
+- In commands given to the operator, open source files with OS-level read-only
+  access. If a tool opens the paths itself, verify filesystem protection first.
+  Keep writable outputs separate; do not change source permissions implicitly.
 - Never run `src.repl` or any detour, by any wrapper or entry point. Never ask
   for approval to run either. This has no exceptions.
 - The user-designated DuckDB file is the only permitted data source and the
@@ -71,6 +84,10 @@ a substitute for current user instructions.
 - Never say "you're right" or use agreement filler. Apologize directly when
   warranted; otherwise respond without filler.
 - Never introduce compatibility aliases, fallback paths, or legacy workarounds.
+- Import project symbols directly from their defining modules, including
+  in inline tasks and tests. Avoid incidental imports and package re-exports.
+  Prefer real dependencies; if a test needs a patch, target the actual lookup
+  site and keep the exception narrow.
 - Make surgical edits within the requested scope. Reuse existing production
   helpers and local step logic rather than inventing abstractions or making
   unrelated refactors. Preserve established data flow and serialization.

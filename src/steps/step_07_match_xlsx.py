@@ -52,6 +52,62 @@ from ..helpers.vars import (
 from .shared import draw_sort_ctes_sql, draw_sort_order_by_sql, hcr_excluded_columns
 
 
+def xlsx_hcr_suffixes_sql(hcr_payload_columns: list[str]) -> tuple[str, str]:
+    hcr_payload_select = ",\n                ".join([f'p."{col}"' for col in hcr_payload_columns])
+    hcr_payload_suffix = f",\n                {hcr_payload_select}" if hcr_payload_select else ""
+    hcr_projection_select = ",\n            ".join([f'p."{col}"' for col in hcr_payload_columns])
+    hcr_projection_suffix = (
+        f",\n            {hcr_projection_select}" if hcr_projection_select else ""
+    )
+    return hcr_payload_suffix, hcr_projection_suffix
+
+
+def xlsx_population_sql(hcr_payload_suffix: str, *, pop_names_fields: str) -> str:
+    return f"""
+            SELECT
+                p."{KTP_HCR_FILENAME_COL}",
+                p."{KTP_HCR_ROW_NUMBER_COL}",
+                n."{KTP_FIRST_NAME_COL}" AS pop_first,
+                n."{KTP_LAST_NAME_COL}" AS pop_last,
+                {pop_names_fields}
+                e."{KTP_ECONOMIES_COL}" AS "{KTP_ECONOMIES_COL}",
+                e."{KTP_ECONOMIES_INCOME_GROUP_COL}" AS "{KTP_ECONOMIES_INCOME_GROUP_COL}",
+                e."{KTP_ECONOMY_MATCH_COL}" AS "{KTP_ECONOMY_MATCH_COL}",
+                e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}" AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
+                e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}" AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
+                e."{KTP_PRIORITY_COL}" AS "{KTP_PRIORITY_COL}",
+                e."{KTP_PRIORITY_GROUP_COL}" AS "{KTP_PRIORITY_GROUP_COL}",
+                rr.fragment_type AS resource_fragment_type{hcr_payload_suffix}
+            FROM {POPULATION_TABLE} p
+            JOIN {POPULATION_NAMES_TABLE} n
+              ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
+            LEFT JOIN {POPULATION_ECON_TABLE} e
+              ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"
+            LEFT JOIN {REGISTERED_RESOURCES_TABLE} rr
+              ON rr.resource_name = p."{KTP_HCR_FILENAME_COL}"
+        """
+
+
+def xlsx_innerdict_fields_sql(
+    hcr_projection_suffix: str, *, draw_sql: str, match_payload_sql: str,
+) -> str:
+    return f'''
+                p."{KTP_HCR_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
+                p."{KTP_HCR_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}",
+                COALESCE(p.resource_fragment_type, 'excel_row') AS "{KTP_FRAGMENT_TYPE_COL}",
+                {draw_sql} AS "{DRAW_LABEL}",
+                p.pop_first AS "{KTP_FIRST_NAME_COL}",
+                p.pop_last AS "{KTP_LAST_NAME_COL}",
+                {match_payload_sql} AS "{KTP_XLSX_MATCH_COL}",
+                p."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
+                p."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}"{hcr_projection_suffix},
+                p."{KTP_ECONOMIES_COL}",
+                p."{KTP_ECONOMIES_INCOME_GROUP_COL}",
+                p."{KTP_ECONOMY_MATCH_COL}",
+                p."{KTP_PRIORITY_COL}",
+                p."{KTP_PRIORITY_GROUP_COL}"'''
+
+
 def run(context: PipelineContext) -> StepResult:
     if context.outer_dict is None:
         raise ValueError("OuterDict not initialized. Run build_outerdict first.")
@@ -64,12 +120,7 @@ def run(context: PipelineContext) -> StepResult:
     hcr_payload_columns = [
         col for col in population_columns if col.startswith("hcr.") and col not in hcr_excluded
     ]
-    hcr_payload_select = ",\n                ".join([f'p."{col}"' for col in hcr_payload_columns])
-    hcr_payload_suffix = f",\n                {hcr_payload_select}" if hcr_payload_select else ""
-    hcr_projection_select = ",\n            ".join([f'p."{col}"' for col in hcr_payload_columns])
-    hcr_projection_suffix = (
-        f",\n            {hcr_projection_select}" if hcr_projection_select else ""
-    )
+    hcr_payload_suffix, hcr_projection_suffix = xlsx_hcr_suffixes_sql(hcr_payload_columns)
     use_name_tokens_v2 = context.config.match_rule_version.xlsx_name == 2
     match_sql = xlsx_match_sql(
         use_v2=use_name_tokens_v2,
@@ -86,29 +137,19 @@ def run(context: PipelineContext) -> StepResult:
         match_path_priority_select = (
             f",\n                {match_sql.match_path_priority_expr} AS xlsx_match_path_priority"
         )
-    base_select_sql = f"""
-            {match_sql.base_select_keyword}
-                nd."{KTP_NAMEKEY_COL}",
-                p."{KTP_HCR_FILENAME_COL}" AS "{KTP_FILENAME_COL}",
-                p."{KTP_HCR_ROW_NUMBER_COL}" AS "{KTP_FRAGMENT_COL}",
-                COALESCE(p.resource_fragment_type, 'excel_row') AS "{KTP_FRAGMENT_TYPE_COL}",
-                s."{DRAW_LABEL}" AS "{DRAW_LABEL}",
-                p.pop_first AS "{KTP_FIRST_NAME_COL}",
-                p.pop_last AS "{KTP_LAST_NAME_COL}",
-                json_object(
+    match_payload_sql = f"""json_object(
                     {match_sql.rule_payload_entry}
                     '{KTP_XLSX_MATCH_NAMEKEY_TOKENS_KEY}', to_json(nd.nd_first_tokens),
                     '{KTP_XLSX_MATCH_NAMEKEY_LAST_KEY}', {match_sql.source_last_payload_expr},
                     '{KTP_XLSX_MATCH_FIRST_TOKENS_KEY}', to_json(p.pop_first_tokens),
                     '{KTP_XLSX_MATCH_LAST_NAME_NORM_KEY}', {match_sql.target_last_payload_expr}
-                ) AS "{KTP_XLSX_MATCH_COL}",
-                p."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
-                p."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}"{hcr_projection_suffix},
-                p."{KTP_ECONOMIES_COL}",
-                p."{KTP_ECONOMIES_INCOME_GROUP_COL}",
-                p."{KTP_ECONOMY_MATCH_COL}",
-                p."{KTP_PRIORITY_COL}",
-                p."{KTP_PRIORITY_GROUP_COL}"{match_path_priority_select}
+                )"""
+    fields_sql = xlsx_innerdict_fields_sql(
+        hcr_projection_suffix, draw_sql=f's."{DRAW_LABEL}"', match_payload_sql=match_payload_sql,
+    )
+    base_select_sql = f"""
+            {match_sql.base_select_keyword}
+                nd."{KTP_NAMEKEY_COL}",{fields_sql}{match_path_priority_select}
             FROM {match_sql.pop_names_relation} p
             JOIN {match_sql.name_draws_relation} nd
               ON {match_sql.condition}
@@ -150,6 +191,9 @@ def run(context: PipelineContext) -> StepResult:
             {base_select_sql}
         )
         """
+    population_sql = xlsx_population_sql(
+        hcr_payload_suffix, pop_names_fields=match_sql.pop_names_fields,
+    )
     conn.execute(
         f"""
         CREATE OR REPLACE VIEW {XLSX_MATCH_VIEW} AS
@@ -160,29 +204,7 @@ def run(context: PipelineContext) -> StepResult:
                    {match_sql.name_draws_fields}
             FROM {OUTERDICT_NAME_VIEW} nk
         ),
-        pop_names AS (
-            SELECT
-                p."{KTP_HCR_FILENAME_COL}",
-                p."{KTP_HCR_ROW_NUMBER_COL}",
-                n."{KTP_FIRST_NAME_COL}" AS pop_first,
-                n."{KTP_LAST_NAME_COL}" AS pop_last,
-                {match_sql.pop_names_fields}
-                e."{KTP_ECONOMIES_COL}" AS "{KTP_ECONOMIES_COL}",
-                e."{KTP_ECONOMIES_INCOME_GROUP_COL}" AS "{KTP_ECONOMIES_INCOME_GROUP_COL}",
-                e."{KTP_ECONOMY_MATCH_COL}" AS "{KTP_ECONOMY_MATCH_COL}",
-                e."{KTP_HCR_PRIMARY_AFFILIATIONS_COL}" AS "{KTP_HCR_PRIMARY_AFFILIATIONS_COL}",
-                e."{KTP_HCR_SECONDARY_AFFILIATIONS_COL}" AS "{KTP_HCR_SECONDARY_AFFILIATIONS_COL}",
-                e."{KTP_PRIORITY_COL}" AS "{KTP_PRIORITY_COL}",
-                e."{KTP_PRIORITY_GROUP_COL}" AS "{KTP_PRIORITY_GROUP_COL}",
-                rr.fragment_type AS resource_fragment_type{hcr_payload_suffix}
-            FROM {POPULATION_TABLE} p
-            JOIN {POPULATION_NAMES_TABLE} n
-              ON p."{KTP_POPULATION_INDEX_COL}" = n."{KTP_POPULATION_INDEX_COL}"
-            LEFT JOIN {POPULATION_ECON_TABLE} e
-              ON p."{KTP_POPULATION_INDEX_COL}" = e."{KTP_POPULATION_INDEX_COL}"
-            LEFT JOIN {REGISTERED_RESOURCES_TABLE} rr
-              ON rr.resource_name = p."{KTP_HCR_FILENAME_COL}"
-        ){match_sql.extra_ctes},
+        pop_names AS ({population_sql}){match_sql.extra_ctes},
         {base_ctes_sql},
         {draw_sort_ctes_sql(draw_col=DRAW_LABEL, source_key_col=KTP_NAMEKEY_COL)}
         SELECT * EXCLUDE (row_draw_group, row_draw_num, source_draw_group, source_draw_num)

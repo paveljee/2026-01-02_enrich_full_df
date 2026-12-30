@@ -50,13 +50,13 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.pyd
 )
 from src.detours.detour_ai_augment.protected.src.backend.helpers.locale import Locale
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
-    COMPACT_JSON_SEPARATORS,
     KTP_AI_AUGMENT_AGE_FIRST_PUBLICATION_COL,
     NOT_REPORTED_VALUE,
 )
 from src.detours.detour_ai_augment.src.control_centre.dashboard.helpers.render import (
     martin_serialize_standardized_cell,
 )
+from src.helpers.vars import COMPACT_JSON_SEPARATORS
 
 NR: Final = NOT_REPORTED_VALUE
 FIELD_VALUE_FIELD, FIELD_EVIDENCE_FIELD = schema.FieldSubmission.model_fields

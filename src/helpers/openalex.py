@@ -460,6 +460,30 @@ def _result_from_record(
     )
 
 
+def request_openalex_author_search_record(
+    *, query: str, redacted_query: str, request_get: _RequestGet | None = None,
+) -> HttpRequestLogRecord:
+    url = f"{OPENALEX_SCHEME}://{OPENALEX_HOST}{OPENALEX_AUTHOR_SEARCH_PATH}?{query}"
+    resolved_request_get = request_get or cast(_RequestGet, requests.get)
+    start_ns = time.monotonic_ns()
+    response = resolved_request_get(url, timeout=OPENALEX_AUTHOR_SEARCH_TIMEOUT_SECONDS)
+    duration_usec = (time.monotonic_ns() - start_ns) // 1_000
+    received_at_unix_usec = time.time_ns() // 1_000
+    response_body = response.text
+    return http_request_log_record(
+        schema_version=KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION,
+        method="GET",
+        scheme=OPENALEX_SCHEME,
+        host=OPENALEX_HOST,
+        path=OPENALEX_AUTHOR_SEARCH_PATH,
+        redacted_query=redacted_query,
+        response_code=response.status_code,
+        response_body=response_body,
+        received_at_unix_usec=received_at_unix_usec,
+        duration_usec=duration_usec,
+    )
+
+
 def check_openalex_author(
     *,
     source_key: str,
@@ -497,27 +521,17 @@ def check_openalex_author(
             reused=True,
         )
 
-    url = f"{OPENALEX_SCHEME}://{OPENALEX_HOST}{OPENALEX_AUTHOR_SEARCH_PATH}?{query}"
-    resolved_request_get = request_get or cast(_RequestGet, requests.get)
-    start_ns = time.monotonic_ns()
-    response = resolved_request_get(url, timeout=OPENALEX_AUTHOR_SEARCH_TIMEOUT_SECONDS)
-    duration_usec = (time.monotonic_ns() - start_ns) // 1_000
-    received_at_unix_usec = time.time_ns() // 1_000
-    response_body = response.text
-    record = http_request_log_record(
-        schema_version=KTP_HTTP_REQUEST_LOG_SCHEMA_VERSION,
-        method="GET",
-        scheme=OPENALEX_SCHEME,
-        host=OPENALEX_HOST,
-        path=OPENALEX_AUTHOR_SEARCH_PATH,
+    record = request_openalex_author_search_record(
+        query=query,
         redacted_query=redacted_query,
-        response_code=response.status_code,
-        response_body=response_body,
-        received_at_unix_usec=received_at_unix_usec,
-        duration_usec=duration_usec,
+        request_get=request_get,
     )
-    if response.status_code != HTTPStatus.OK:
+    if record.response_code != HTTPStatus.OK:
         raise _OpenAlexNonOKResponse(record)
+    response_body = record.response_body
+    duration_usec = record.duration_usec
+    assert response_body is not None  # type safety - HttpRequestLogRecord v1
+    assert duration_usec is not None  # type safety - HttpRequestLogRecord v1
     top_author_id = parse_openalex_top_author_id(response_body)
     matched = top_author_id == selected_author_id
     append_http_request_log_record(log_path=resolved_log_path, record=record)
@@ -525,11 +539,11 @@ def check_openalex_author(
         source_key=source_key,
         selected_author_id=selected_author_id,
         query=redacted_query,
-        response_code=response.status_code,
+        response_code=record.response_code,
         top_author_id=top_author_id,
         matched=matched,
         reused=False,
-        received_at_unix_usec=received_at_unix_usec,
+        received_at_unix_usec=record.received_at_unix_usec,
         duration_usec=duration_usec,
     )
 

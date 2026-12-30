@@ -5,13 +5,53 @@ import json
 import duckdb
 import pytest
 
+from src.helpers.data_models.outerdict import InnerDict, NameKey
+from src.helpers.data_models.sourcekey import FragmentType
 from src.helpers.duckdb_extensions import load_duckdb_extension_from_config_path
-from src.helpers.name_matching import xlsx_match_sql
+from src.helpers.name_matching import xlsx_match_sql, xlsx_v3_innerdicts
+from src.helpers.procedures import XlsxMatchProcedure
 from src.helpers.vars import (
+    COMPACT_JSON_SEPARATORS,
+    DRAW_LABEL,
+    HCR_CATEGORY_COL,
+    KTP_FILENAME_COL,
+    KTP_FIRST_NAME_COL,
+    KTP_FRAGMENT_COL,
+    KTP_FRAGMENT_TYPE_COL,
+    KTP_LAST_NAME_COL,
+    KTP_XLSX_MATCH_COL,
     KTP_XLSX_MATCH_RULE_KEY,
     KTP_XLSX_MATCH_RULE_V1,
     KTP_XLSX_MATCH_RULE_V2,
 )
+
+
+def test_v3_recovers_original_rows_only_and_preserves_their_contents() -> None:
+    key = NameKey(first_name="José ", last_name="García")
+    procedure = XlsxMatchProcedure()
+    old_match = json.dumps(
+        {KTP_XLSX_MATCH_RULE_KEY: KTP_XLSX_MATCH_RULE_V2, "old_tokens": []},
+        separators=COMPACT_JSON_SEPARATORS,
+    )
+    rows = [
+        InnerDict.from_mapping({
+            KTP_FIRST_NAME_COL: first, KTP_LAST_NAME_COL: last,
+            KTP_FILENAME_COL: "hcr.xlsx", KTP_FRAGMENT_COL: index,
+            KTP_FRAGMENT_TYPE_COL: FragmentType.EXCEL_ROW.value, DRAW_LABEL: str(index),
+            KTP_XLSX_MATCH_COL: old_match,
+            HCR_CATEGORY_COL: "Chemistry",
+        }, procedure)
+        for index, (first, last) in enumerate([
+            ("José ", "García"), ("José", "García"), ("Jose Maria", "Garcia"),
+            ("J.", "García"), ("José ", "García"), ("José ", "GARCÍA"),
+        ], 2)
+    ]
+    recovered = xlsx_v3_innerdicts(key, rows)
+    assert [inner.data for inner in recovered] == [
+        rows[i].data | {KTP_XLSX_MATCH_COL: '{"ktp.xlsx_match_rule":"v3"}'} for i in (0, 4)
+    ]
+    assert all(inner.procedure is procedure for inner in recovered)
+    assert all(inner.data[KTP_XLSX_MATCH_COL] == old_match for inner in rows)
 
 
 def _connect() -> duckdb.DuckDBPyConnection:

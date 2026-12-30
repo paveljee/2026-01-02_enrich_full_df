@@ -62,6 +62,7 @@ norecursedirs = [
     "logs",  # includes copied diagnostic/test artifact bundles
     "tests/test_detours",  # can run via `pixi run test tests/test_detours`
     "src/detours/detour_ai_augment/tests",
+    "src/detours/detour_match_ineligible_29/tests",
     "src/detours/detour_ai_augment/protected/tests",
     # never testing sample deploy here as it's not part of codebase
     "src/detours/detour_ai_augment/protected/src/llm_inference_api/sample_deploy",
@@ -108,9 +109,10 @@ python_version = "3.14"
 ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
-# AI augment detour has its own strict mypy config
+# These detours have their own strict mypy configs.
 exclude = [
     "src/detours/detour_ai_augment/",
+    "src/detours/detour_match_ineligible_29/",
 ]
 
 # ==================
@@ -208,11 +210,16 @@ cwd = "."
 cmd = "mypy --config-file src/detours/detour_ai_augment/mypy.ini src/detours/detour_ai_augment"
 cwd = "."
 
+[tool.pixi.tasks.mypy-detour-match-ineligible-29]
+cmd = "mypy --config-file src/detours/detour_match_ineligible_29/mypy.ini src/detours/detour_match_ineligible_29"
+cwd = "."
+
 [tool.pixi.tasks.lint]
 depends-on = [
   { task = "ruff", environment = "default" },
   { task = "mypy", environment = "default" },
   { task = "mypy-detour-ai-augment", environment = "detour-ai-augment" },
+  { task = "mypy-detour-match-ineligible-29", environment = "detour-ai-augment" },
 ]
 
 # ====================================
@@ -310,6 +317,50 @@ print(f"Produced diff and rendered with diff2html-cli to {str(out)!r}")
 """
 cwd = "."
 
+[tool.pixi.tasks.ox-authors]
+cmd = """
+bash -c '
+  set -e
+  NAMEKEY="$1"
+  test -n "$NAMEKEY" || {
+    echo "ERROR: namekey argument is required" >&2
+    exit 1
+  }
+  export KTP_NAMEKEY_JSON="$NAMEKEY"
+  pixi run -q -e detour-ai-augment python - <<PY
+from os import environ
+from pathlib import Path
+
+from src.helpers.data_models import NameKey, redact_http_request_log_query
+from src.detours.detour_ai_augment.protected.src.backend.server import configure_runtime
+from src.helpers.openalex import (
+    _api_key_from_env,
+    openalex_author_search_query,
+    request_openalex_author_search_record,
+)
+
+namekey = NameKey.from_json_key(environ["KTP_NAMEKEY_JSON"])
+blueprint = configure_runtime(Path("config_ai_augment.json")).blueprint_for_namekey(namekey)
+query = openalex_author_search_query(
+    first_name=str(blueprint.namekey.first_name or ""),
+    last_name=str(blueprint.namekey.last_name or ""),
+    api_key=_api_key_from_env(Path(".env")),
+)
+record = request_openalex_author_search_record(
+    query=query, redacted_query=redact_http_request_log_query(query),
+)
+print(record.model_dump_json(ensure_ascii=True))
+PY
+' --
+"""
+cwd = "."
+
+
+[tool.pixi.tasks.review-of-29]
+cmd = "pixi run -q -e detour-ai-augment python -m src.detours.detour_match_ineligible_29.review_of_29"
+cwd = "."
+
+
 # ===============================
 # Default: Tasks for actual tests
 # ===============================
@@ -330,6 +381,7 @@ depends-on = [
   { task = "test-detour-mode3-pgf-stats", environment = "default" },
   { task = "test-detour-mode0-econ-stats", environment = "detour-mode0-econ-stats" },
   { task = "test-detour-ai-augment", environment = "detour-ai-augment" },
+  { task = "test-detour-match-ineligible-29", environment = "detour-ai-augment" },
 ]
 
 [tool.pixi.tasks.pre-commit]
@@ -1170,6 +1222,17 @@ for category in sorted(old_categories.keys() | new_categories.keys() | {item.val
     print(TEXT.CATEGORY_COUNT.format(category=category, movement=transition(old_categories[category], new_categories[category])))
 ' "{{ before_csv }}" "{{ after_csv }}" "{{ before_cards_dir }}" "{{ after_cards_dir }}" "{{ config_flag }}" "{{ config_path }}"
 """
+cwd = "."
+
+
+[tool.pixi.feature.detour-ai-augment.tasks.test-detour-match-ineligible-29]
+depends-on = [
+  { task = "test", args = ["src/detours/detour_match_ineligible_29/tests"], environment = "detour-ai-augment" },
+]
+
+[tool.pixi.feature.detour-ai-augment.tasks.prepare-29]
+description = "Prepare the final 29 researchers: precollect, collect, draft, freeze. An optional report is also available."
+cmd = "python -m src.detours.detour_match_ineligible_29"
 cwd = "."
 
 

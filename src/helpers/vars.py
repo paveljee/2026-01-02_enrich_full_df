@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Callable, Final
 
+COMPACT_JSON_SEPARATORS: Final = (",", ":")
+
 CARD_INTRODUCTION = """## Introduction
 **Draw number** is the sequential order in which rows were sampled from HCR tables.
 
@@ -193,6 +195,7 @@ KTP_XLSX_MATCH_LAST_NAME_NORM_KEY: Final = "ktp.last_name_norm"
 KTP_XLSX_MATCH_RULE_KEY: Final = "ktp.xlsx_match_rule"
 KTP_XLSX_MATCH_RULE_V1: Final = "v1"
 KTP_XLSX_MATCH_RULE_V2: Final = "v2"
+KTP_XLSX_MATCH_RULE_V3: Final = "v3"
 KTP_DOCX_MATCH_RULE_KEY: Final = "ktp.docx_match_rule"
 KTP_DOCX_MATCH_RULE_V1: Final = "v1"
 KTP_DOCX_MATCH_KTP_FIRST_NORM_KEY: Final = "ktp.namekey_first_name_norm"
@@ -589,6 +592,7 @@ PILOT_NAME_CATEGORY_TRIPLES: Final[list[tuple[str, str, str]]] = [
 ]
 
 __all__ = [
+    "COMPACT_JSON_SEPARATORS",
     "CSV_ROW_INDEX_COL",
     "DOCX_FRAGMENT_COL",
     "DOCX_ROW_INDEX_COL",

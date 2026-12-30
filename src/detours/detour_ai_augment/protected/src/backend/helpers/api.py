@@ -40,7 +40,6 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import (
     AUTHORITATIVE_LOG_DATA_KEY,
     AUTHORITATIVE_LOG_ENCODING_KEY,
     BASE64_TEXT_ENCODING,
-    COMPACT_JSON_SEPARATORS,
     DOCX_COLUMNS,
     ETAG_HEADER,
     HTTP_CONTENT_LENGTH_HEADER,
@@ -231,6 +230,7 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.validation_re
     BackendValidationRequestRecord,
 )
 from src.helpers.vars import (
+    COMPACT_JSON_SEPARATORS,
     KTP_FIRST_NAME_COL,
     KTP_LAST_NAME_COL,
 )

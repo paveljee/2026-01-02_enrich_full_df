@@ -459,13 +459,9 @@ def _ensure_openalex_paper_title_parquet_resource(
     return resource, messages
 
 
-def register_pipeline_resources(
-    config: PipelineConfig,
-    *,
-    conn: duckdb.DuckDBPyConnection | None = None,
-    log: Callable[[str], None] | None = None,
-) -> PipelineResources:
+def register_ssn_parquets(config: PipelineConfig) -> dict[str, RegisteredResource]:
     files = config.files_config
+
     parquet_resources = {
         Path(files["author_details"]["path"]).name: register_resource(
             Path(files["author_details"]["path"]),
@@ -532,6 +528,17 @@ def register_pipeline_resources(
         ),
     }
 
+    return parquet_resources
+
+
+def register_pipeline_resources(
+    config: PipelineConfig,
+    *,
+    conn: duckdb.DuckDBPyConnection | None = None,
+    log: Callable[[str], None] | None = None,
+) -> PipelineResources:
+    files = config.files_config
+    parquet_resources = register_ssn_parquets(config)
     xlsx_files = configured_hcr_xlsx_paths(config)
     if not xlsx_files:
         raise FileNotFoundError(
