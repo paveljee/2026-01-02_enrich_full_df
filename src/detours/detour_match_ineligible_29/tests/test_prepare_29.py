@@ -26,10 +26,10 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
     AiAugmentSingularOuterDict,
 )
 from src.detours.detour_match_ineligible_29.__main__ import _parse_args
-from src.detours.detour_match_ineligible_29.helpers import (
+from src.detours.detour_match_ineligible_29.helpers import mask_row
+from src.detours.detour_match_ineligible_29.helpers.context import (
     RegressionContext,
     ReproducibleContext,
-    mask_row,
 )
 from src.detours.detour_match_ineligible_29.helpers.vars import (
     LOG,

@@ -39,14 +39,13 @@ from src.helpers.vars import (
 )
 
 from ..helpers import (
-    MatchIneligibleContext,
-    SourceKeyMask,
     read_json,
     require,
     source_key,
     ssn_filename,
     write,
 )
+from ..helpers.context import MatchIneligibleContext
 from ..helpers.locale import Locale
 from ..helpers.vars import (
     DRAFT,
@@ -54,6 +53,7 @@ from ..helpers.vars import (
     REGISTRY_SQL,
     REPORT,
     SAMPLES_SQL,
+    SourceKeyMask,
 )
 from .draft import mask_ids
 

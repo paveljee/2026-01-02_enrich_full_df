@@ -10,7 +10,6 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
 from src.helpers.outerdict_utils import serialize_outerdict_mask
 
 from ..helpers import (
-    MatchIneligibleContext,
     card_rows,
     mask_row,
     sample_targets,
@@ -18,6 +17,7 @@ from ..helpers import (
     ssn_filename,
     write,
 )
+from ..helpers.context import MatchIneligibleContext
 from ..helpers.locale import Locale
 from ..helpers.vars import BLUEPRINT
 

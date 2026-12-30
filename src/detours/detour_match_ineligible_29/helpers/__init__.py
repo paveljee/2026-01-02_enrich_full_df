@@ -1,8 +1,7 @@
 import json
-from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, ClassVar, TypeAlias, final
+from typing import Any
 
 import duckdb
 from pydantic import JsonValue
@@ -26,124 +25,12 @@ from src.detours.detour_ai_augment.src.backend.helpers.data_models.ai_augment_si
     AiAugmentSingularOuterDict,
     selected_card_outer_dict,
 )
-from src.helpers.architecture import FrozenStrictModel
 from src.helpers.data_models.outerdict import InnerDict
 from src.helpers.files import file_sha256
-from src.helpers.openalex import openalex_author_search_log_path, openalex_paper_title_log_path
-from src.helpers.vars import (
-    KTP_FILENAME_COL,
-    KTP_FRAGMENT_COL,
-    KTP_FRAGMENT_TYPE_COL,
-    OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
-)
+from src.helpers.vars import KTP_FILENAME_COL, KTP_FRAGMENT_COL, KTP_FRAGMENT_TYPE_COL
 
 from .locale import Locale
-from .vars import (
-    CONFIG_MODE3_HASH,
-    DONOR,
-    HOST,
-    MASK_KEY,
-    MODE3,
-    RESOURCE_POOR_DUCKDB_CONFIG,
-    SOURCE,
-)
-
-# src.helpers.data_models.sourcekey.SourceKey binds one registered resource to a
-# string fragment. Here SSN has a composite filename and row numbers must stay
-# numeric. We intentionally use this local replacement; fixing SourceKey is out of scope.
-# The mask selects one source row by (filename, fragment type, fragment value).
-SourceKeyMask: TypeAlias = tuple[str, str, int | str]
-_DUCKDB_CONFIG: dict[str, Any] = {}  # resource greedy!
-
-
-class MatchIneligibleContext(FrozenStrictModel, ABC):
-    """Prepares the inputs of detour_match_ineligible_29 operations 
-    without making them choose between `--regression` (i.e., as originally
-    implemented, with the historical database hashes additionally pinned) and
-    `--reproducible` (i.e., suitable for fresh runs).
-
-    How it was intended to be used:
-
-    - The `__main__` runner loads one AI Augment config 
-      (verifies the release map and replay log) and 
-      selects one of the two subclasses in `IntendedContext` once.
-    - Pass that instance (`context`) through the detour's operations.
-    - Use `context.config` to access the `AiAugmentDetourConfig` instance.
-    - Use `with context.sample_db() as conn:` whenever you need the sampled 
-      (i.e., not an "all-mode3" or "donor") main database. Only `report` uses 
-      `context.donor_db()`, which prompts before opening the all-mode3 database
-      (with DuckDB defaults). Both connections are read-only and opened on demand
-      (not at construction).
-    - In `report`, `expected_differing_resources` is `report`-operation only; 
-      it is the exact set of names whose registry entries must differ:
-      three OpenAlex resources for the pinned pair, none for a rebuild.
-      Donor data never determines what `freeze` includes.
-
-    Overview of the intended subclasses (also see `IntendedContext`):
-
-    - `RegressionContext` resolves the sample relative to the November checkout
-      and verifies the historical sample, donor config, and donor hashes as used.
-    - `ReproducibleContext` uses `config.db_file` and, for `report` only, the
-      explicit `--donor-db` path. Rebuilt databases need not match old file hashes.
-    """
-
-    config: AiAugmentDetourConfig
-    auto_confirm: bool = False  # needed because used inside operations
-    expected_differing_resources: ClassVar[frozenset[str]] = frozenset()
-
-    def confirm(self, prompt: str) -> bool:
-        return self.auto_confirm or input(prompt).strip().lower() == "y"
-
-    @property
-    def sample_path(self) -> Path:
-        return self.config.db_file
-
-    def sample_db(self) -> duckdb.DuckDBPyConnection:
-        print(Locale.SAMPLE_DB_TEMPLATE.format(path=self.sample_path))
-        return source_db(self.sample_path)
-
-    @abstractmethod
-    def donor_db(self) -> duckdb.DuckDBPyConnection: ...
-
-    def _confirm_donor(self) -> None:
-        if not self.confirm(Locale.DONOR_PROMPT):
-            raise SystemExit(Locale.DONOR_CANCELLED)
-
-
-@final
-class RegressionContext(MatchIneligibleContext):
-    expected_differing_resources: ClassVar[frozenset[str]] = frozenset({
-        openalex_author_search_log_path().name, openalex_paper_title_log_path().name,
-        OPENALEX_PAPER_TITLE_PARQUET_FILENAME,
-    })
-
-    @property
-    def sample_path(self) -> Path:
-        return HOST / self.config.db_file
-
-    def sample_db(self) -> duckdb.DuckDBPyConnection:
-        path = verify(self.sample_path, SOURCE)
-        print(Locale.VERIFIED_SAMPLE_DB_TEMPLATE.format(path=path))
-        return source_db(path)
-
-    def donor_db(self) -> duckdb.DuckDBPyConnection:
-        # hardcoded hash sum of mode 3 config file
-        source = read_json(verify(MODE3, CONFIG_MODE3_HASH))
-        self._confirm_donor()
-        return source_db(verify(Path(source["db_file"]), DONOR), _DUCKDB_CONFIG)
-
-
-@final
-class ReproducibleContext(MatchIneligibleContext):
-    donor_path: Path | None = None
-
-    def donor_db(self) -> duckdb.DuckDBPyConnection:
-        assert self.donor_path is not None
-        self._confirm_donor()
-        return source_db(self.donor_path, _DUCKDB_CONFIG)
-
-
-IntendedContext: TypeAlias = RegressionContext | ReproducibleContext
+from .vars import MASK_KEY, RESOURCE_POOR_DUCKDB_CONFIG, SourceKeyMask
 
 
 def source_key(inner: InnerDict) -> SourceKeyMask:
@@ -226,7 +113,6 @@ def sample_targets(
 
 
 __all__ = [
-    "SourceKeyMask", "card_rows", "mask_key", "mask_row", "read_json", "read_manual_mask",
+    "card_rows", "mask_key", "mask_row", "read_json", "read_manual_mask",
     "require", "sample_targets", "source_db", "source_key", "ssn_filename", "verify", "write",
-    "MatchIneligibleContext", "RegressionContext", "ReproducibleContext", "IntendedContext",
 ]

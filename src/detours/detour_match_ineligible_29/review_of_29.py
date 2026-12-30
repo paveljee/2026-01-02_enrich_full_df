@@ -8,7 +8,7 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_
 )
 from src.detours.detour_ai_augment.protected.src.backend.helpers.vars import CONFIG_FILENAME
 
-from .helpers import ReproducibleContext
+from .helpers.context import ReproducibleContext
 from .operations.precollect import precollect
 
 if __name__ == "__main__":

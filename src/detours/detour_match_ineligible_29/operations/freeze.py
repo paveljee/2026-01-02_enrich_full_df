@@ -56,8 +56,6 @@ from src.steps.step_09_match_parquet import (
 )
 
 from ..helpers import (
-    MatchIneligibleContext,
-    SourceKeyMask,
     card_rows,
     mask_key,
     read_json,
@@ -67,8 +65,9 @@ from ..helpers import (
     ssn_filename,
     write,
 )
+from ..helpers.context import MatchIneligibleContext
 from ..helpers.locale import Locale
-from ..helpers.vars import AUTHOR_ID_PATTERN, FROZEN, MASK_KEY, TITLE_LOG_KEY
+from ..helpers.vars import AUTHOR_ID_PATTERN, FROZEN, MASK_KEY, TITLE_LOG_KEY, SourceKeyMask
 
 
 def _work_titles(

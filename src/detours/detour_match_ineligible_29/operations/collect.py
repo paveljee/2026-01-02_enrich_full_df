@@ -33,7 +33,8 @@ from src.helpers.vars import (
     KTP_LAST_NAME_COL,
 )
 
-from ..helpers import MatchIneligibleContext, require, sample_targets, verify
+from ..helpers import require, sample_targets, verify
+from ..helpers.context import MatchIneligibleContext
 from ..helpers.locale import Locale
 from ..helpers.vars import (
     AUTHOR_ID_PATTERN,

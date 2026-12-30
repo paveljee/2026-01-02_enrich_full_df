@@ -7,31 +7,20 @@ from src.detours.detour_ai_augment.protected.src.backend.helpers.data_models.ai_
 )
 from src.helpers.resource_monitor import ResourceMonitor, peak_ram_message
 
-from .helpers import (
+from .helpers import read_manual_mask, require, ssn_filename
+from .helpers.context import (
     IntendedContext,
     MatchIneligibleContext,
     RegressionContext,
     ReproducibleContext,
-    read_manual_mask,
-    require,
-    ssn_filename,
 )
 from .helpers.locale import Locale
-from .helpers.vars import DRAFT, LOG_KEY, Operation
+from .helpers.vars import DRAFT, LOG_KEY, REQUIRED_OPS, Operation
 from .operations.collect import collect
 from .operations.draft import draft, mask_ids
 from .operations.freeze import freeze
 from .operations.precollect import precollect
 from .operations.report import report
-
-# note the below are called operations intentionally
-# to disambiguate vs. the main pipeline's "steps",
-# and other detours may use a subset of those steps -
-# but these ops are an entirely different kind of entity.
-# Also, importantly, here, "operations" can be run somewhat
-# independenly of one another, which makes them even less
-# of a step.
-_OPERATIONS = (Operation.PRECOLLECT, Operation.COLLECT, Operation.DRAFT, Operation.FREEZE)
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -96,7 +85,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def _run_operations(args: argparse.Namespace, context: MatchIneligibleContext) -> None:
-    operations: tuple[Operation, ...] = (args.operation,) if args.operation else _OPERATIONS
+    operations: tuple[Operation, ...] = (args.operation,) if args.operation else REQUIRED_OPS
     collected = None
     for index, operation in enumerate(operations):
         if index and not context.auto_confirm:

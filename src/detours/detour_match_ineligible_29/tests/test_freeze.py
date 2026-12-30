@@ -38,10 +38,6 @@ from src.detours.detour_ai_augment.src.control_centre.dashboard.ui import _Backe
 from src.detours.detour_ai_augment.tests.control_centre.test_ui import controller, set_researchers
 from src.detours.detour_match_ineligible_29.__main__ import _parse_args, _run_operations
 from src.detours.detour_match_ineligible_29.helpers import (
-    MatchIneligibleContext,
-    RegressionContext,
-    ReproducibleContext,
-    SourceKeyMask,
     card_rows,
     mask_key,
     mask_row,
@@ -49,14 +45,19 @@ from src.detours.detour_match_ineligible_29.helpers import (
     source_db,
     source_key,
 )
+from src.detours.detour_match_ineligible_29.helpers.context import (
+    MatchIneligibleContext,
+    RegressionContext,
+    ReproducibleContext,
+)
 from src.detours.detour_match_ineligible_29.helpers.vars import (
     BLUEPRINT,
     FROZEN,
-    MASK_FILENAME,
     MASK_KEY,
     RESOURCE_POOR_DUCKDB_CONFIG,
     TITLE_LOG_KEY,
     Operation,
+    SourceKeyMask,
 )
 from src.detours.detour_match_ineligible_29.operations.freeze import (
     _resolve,
@@ -120,6 +121,7 @@ from src.helpers.vars import (
 from tests.test_step_09_match_parquet import _write_step_09_fixture_parquet
 
 BASE = Path("config_ai_augment_prod_20261125.json")
+_MASK_FILENAME = f"{MASK_KEY}.json"
 
 
 @pytest.fixture
@@ -277,8 +279,8 @@ def test_sample_to_frozen_backend(
                 ])
     source.chmod(0o400)
     if context_type is RegressionContext:
-        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.HOST", tmp_path)
-        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.SOURCE",
+        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.context.HOST", tmp_path)
+        monkeypatch.setattr("src.detours.detour_match_ineligible_29.helpers.context.SOURCE",
                             file_sha256(source))
     replay = tmp_path / "replay.jsonl"
     replay.touch()
@@ -307,7 +309,7 @@ def test_sample_to_frozen_backend(
         assert [mask_key(row)[2] for row in entry[1:3]] == [4, 2]
         entry[1:3] = entry[2:3]  # the finalized mask, not the sample, decides DOCX membership
         entry[2:] = reversed(entry[2:])
-    manual = tmp_path / MASK_FILENAME
+    manual = tmp_path / _MASK_FILENAME
     manual.write_text(serialize_outerdict_mask(mask))
     files[MASK_KEY] = _entry(manual)
     BASE.write_text(json.dumps(config))
@@ -366,7 +368,7 @@ def test_freeze_verifies_mask_before_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ai_config: AiAugmentDetourConfig,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    path = tmp_path / MASK_FILENAME
+    path = tmp_path / _MASK_FILENAME
     path.write_text("{}")
     ai_config.files_config[MASK_KEY] = _entry(path)
     context = RegressionContext(config=ai_config)
